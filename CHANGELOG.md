@@ -62,6 +62,22 @@ Notable changes are summarized here. Earlier history is available in Git.
   which is fine — the goal is many diverse snippets running without an
   exception. Deliberate divergence from the Go gate, which emitted the
   absolute target PC as a decimal operand.
+- More mutation diversity for grammar-based fuzzing: in addition to
+  Nautilus's random and recursion mutators, the fuzzer now runs a
+  body-targeted mutator and an occasional full regeneration
+  (`src/nautilus_mutators.rs`), plus Nautilus's splice mutator.
+  Rationale: libafl's random mutator picks a uniformly random node in the
+  whole parse tree, and the `Start` rule is dominated by the fixed
+  register/constant init (the statement list is one of ~69 siblings), so
+  mutations almost always landed in an init immediate or a data constant
+  and left the executed body unchanged (33 of 41 snippets in a 30-minute
+  run had identical bodies). The new `BodyMutator` picks a random node
+  inside the statement-list (`Start__g2`) subtree and regenerates it;
+  `RegenerateMutator` replaces the whole input with a freshly generated
+  tree on average every 16 mutations. The splice mutator is enabled with
+  `NautilusFeedback` + `NautilusChunksMetadata` in the state (chunk store
+  under `<solutions_path>/nautilus-chunks`, per worker in parallel mode),
+  so chunks of interesting inputs are recombined into new programs.
 - True simulated time and cycle count from the VCD: the toggle engine now
   tracks the last `#` timestamp of the trace as the real simulated duration
   (instead of the last change of a counted signal, and with no fixed time

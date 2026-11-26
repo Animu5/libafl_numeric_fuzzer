@@ -22,6 +22,7 @@ mod harness;
 mod isagate;
 #[cfg(feature = "hardware")]
 mod measurement;
+mod nautilus_mutators;
 #[cfg(feature = "hardware")]
 mod openocd;
 mod parallel;
@@ -36,17 +37,19 @@ use clap::Parser;
 use cli::{Args, BackendConfig, Config, MonitorKind};
 use evaluation::EvaluationBackend;
 use feedback::{NumericFeedback, Shared};
+use nautilus_mutators::{BodyMutator, RegenerateMutator};
 #[cfg(feature = "hardware")]
 use hardware::HardwareBackend;
 use harness::Harness;
 use libafl::{
-    Error,
+    Error, HasMetadata,
     corpus::OnDiskCorpus,
     events::{
         EventConfig, EventFirer, EventReceiver, EventRestarter, Launcher, ProgressReporter,
         SendExiting, SimpleEventManager,
     },
     executors::InProcessExecutor,
+    feedbacks::{CombinedFeedback, LogicEagerOr, NautilusChunksMetadata, NautilusFeedback},
     fuzzer::{Evaluator, Fuzzer, StdFuzzer},
     generators::{
         Generator,
@@ -56,7 +59,7 @@ use libafl::{
     monitors::{
         Monitor, NopMonitor, SimplePrintingMonitor, TuiMonitor, stats::manager::ClientStatsManager,
     },
-    mutators::{NautilusRandomMutator, NautilusRecursionMutator},
+    mutators::{NautilusRandomMutator, NautilusRecursionMutator, NautilusSpliceMutator},
     schedulers::QueueScheduler,
     stages::mutational::StdMutationalStage,
     state::StdState,
@@ -534,12 +537,20 @@ where
     let corpus = OnDiskCorpus::<NautilusInput>::new(&config.solutions_path)?;
     let solutions = OnDiskCorpus::new(config.solutions_path.join("crashes"))?;
 
-    let mut feedback = NumericFeedback::new(shared.clone(), config.solutions_path.clone());
+    let mut numeric = NumericFeedback::new(shared.clone(), config.solutions_path.clone());
     // In parallel mode the feedback persists the global best to the exchange root.
     // LLMP handles the actual input exchange between workers inside fuzz_one.
     if let Some((root, worker)) = &config.global_best {
-        feedback.set_global_best(root.clone(), *worker);
+        numeric.set_global_best(root.clone(), *worker);
     }
+    // NautilusFeedback collects the parse trees of interesting inputs into a
+    // chunk store held in the state's NautilusChunksMetadata; the splice
+    // mutator below recombines those chunks. The chunk store lives under the
+    // solutions directory, which is per-worker in parallel mode. Combined with
+    // an eager OR: the numeric feedback decides interestingness, the Nautilus
+    // feedback only observes (it never marks inputs interesting itself).
+    let mut feedback =
+        CombinedFeedback::<_, _, LogicEagerOr>::new(numeric, NautilusFeedback::new(&grammar));
     let mut objective = ();
     let mut state = StdState::new(
         StdRand::with_seed(current_nanos()),
@@ -548,6 +559,13 @@ where
         &mut feedback,
         &mut objective,
     )?;
+    state.metadata_map_mut().insert(NautilusChunksMetadata::new(
+        config
+            .solutions_path
+            .join("nautilus-chunks")
+            .to_string_lossy()
+            .into_owned(),
+    ));
 
     let mut fuzzer = StdFuzzer::new(QueueScheduler::new(), feedback, objective);
 
@@ -567,12 +585,18 @@ where
         fuzzer.add_input(&mut state, &mut executor, manager, seed)?;
     }
 
-    // Grammar-aware mutation stages: random subtree replacement and recursion
-    // (re-expanding a nonterminal), both driven by the state's rand. The splice
-    // mutator is not used because it needs NautilusChunksMetadata in the state.
+    // Grammar-aware mutation stages, all driven by the state's rand:
+    // libafl's random subtree replacement and recursion re-expansion, our
+    // body-targeted mutator (libafl's random mutator almost always lands in
+    // the fixed register/constant init instead of the statement list, see
+    // nautilus_mutators.rs), an occasional full regeneration, and splice,
+    // which recombines chunks collected from interesting inputs.
     let mut stages = tuple_list!(
         StdMutationalStage::new(NautilusRandomMutator::new(&grammar)),
         StdMutationalStage::new(NautilusRecursionMutator::new(&grammar)),
+        StdMutationalStage::new(BodyMutator::new(&grammar)),
+        StdMutationalStage::new(RegenerateMutator::new(&grammar)),
+        StdMutationalStage::new(NautilusSpliceMutator::new(&grammar)),
     );
     // The LLMP event manager exchanges inputs between workers inside fuzz_one.
     fuzzer.fuzz_loop(&mut stages, &mut executor, &mut state, manager)?;
