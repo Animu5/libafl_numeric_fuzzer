@@ -77,7 +77,13 @@ Notable changes are summarized here. Earlier history is available in Git.
   tree on average every 16 mutations. The splice mutator is enabled with
   `NautilusFeedback` + `NautilusChunksMetadata` in the state (chunk store
   under `<solutions_path>/nautilus-chunks`, per worker in parallel mode),
-  so chunks of interesting inputs are recombined into new programs.
+  so chunks of interesting inputs are recombined into new programs. The
+  collector is our own `ChunksFeedback` (`src/nautilus_mutators.rs`), not
+  libafl's `NautilusFeedback`: that one reloads the testcase from the corpus
+  in `append_metadata`, which fails with "The testcase is not associated with
+  an id" when seeds are added via `add_input` (no corpus id yet) and killed
+  the run after the first evaluation. Ours clones the input from the testcase
+  directly.
 - True simulated time and cycle count from the VCD: the toggle engine now
   tracks the last `#` timestamp of the trace as the real simulated duration
   (instead of the last change of a counted signal, and with no fixed time
@@ -94,6 +100,12 @@ Notable changes are summarized here. Earlier history is available in Git.
 
 ### Fixed
 
+- The clock signal is now never a counted toggle signal, even when an alias
+  variable with a non-clock name shares its signal (as in the Chipyard VCD):
+  previously the fast VCD scanner rejected exactly those files ("clock is
+  also a selected signal") and every real trace silently went through the
+  slower wellen fallback. The engine removes the clock from the kept signals
+  before counting, so the fast scanner always applies and both paths agree.
 - Memory operands in the grammar now carry an explicit offset:
   `grammars/RISCV64G.g4` emits `0(xN)` instead of `(xN)` for loads/stores
   (per the RISC-V specification a missing offset means 0), and

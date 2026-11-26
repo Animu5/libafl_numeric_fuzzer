@@ -37,7 +37,7 @@ use clap::Parser;
 use cli::{Args, BackendConfig, Config, MonitorKind};
 use evaluation::EvaluationBackend;
 use feedback::{NumericFeedback, Shared};
-use nautilus_mutators::{BodyMutator, RegenerateMutator};
+use nautilus_mutators::{BodyMutator, ChunksFeedback, RegenerateMutator};
 #[cfg(feature = "hardware")]
 use hardware::HardwareBackend;
 use harness::Harness;
@@ -49,7 +49,7 @@ use libafl::{
         SendExiting, SimpleEventManager,
     },
     executors::InProcessExecutor,
-    feedbacks::{CombinedFeedback, LogicEagerOr, NautilusChunksMetadata, NautilusFeedback},
+    feedbacks::{CombinedFeedback, LogicEagerOr, NautilusChunksMetadata},
     fuzzer::{Evaluator, Fuzzer, StdFuzzer},
     generators::{
         Generator,
@@ -543,14 +543,14 @@ where
     if let Some((root, worker)) = &config.global_best {
         numeric.set_global_best(root.clone(), *worker);
     }
-    // NautilusFeedback collects the parse trees of interesting inputs into a
+    // ChunksFeedback collects the parse trees of interesting inputs into a
     // chunk store held in the state's NautilusChunksMetadata; the splice
     // mutator below recombines those chunks. The chunk store lives under the
     // solutions directory, which is per-worker in parallel mode. Combined with
-    // an eager OR: the numeric feedback decides interestingness, the Nautilus
+    // an eager OR: the numeric feedback decides interestingness, the chunks
     // feedback only observes (it never marks inputs interesting itself).
     let mut feedback =
-        CombinedFeedback::<_, _, LogicEagerOr>::new(numeric, NautilusFeedback::new(&grammar));
+        CombinedFeedback::<_, _, LogicEagerOr>::new(numeric, ChunksFeedback::new(&grammar));
     let mut objective = ();
     let mut state = StdState::new(
         StdRand::with_seed(current_nanos()),

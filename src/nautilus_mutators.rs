@@ -17,13 +17,14 @@
 //!   generated tree, so entirely new bodies keep entering the corpus.
 
 use libafl::{
-    Error,
+    Error, HasMetadata,
     common::nautilus::grammartec::{
         context::Context,
         newtypes::{NTermId, NodeId},
         tree::Tree,
     },
-    corpus::CorpusId,
+    corpus::{CorpusId, Testcase},
+    feedbacks::{Feedback, NautilusChunksMetadata, StateInitializer},
     generators::{
         Generator,
         nautilus::{NautilusContext, NautilusGenerator},
@@ -176,6 +177,62 @@ impl Named for RegenerateMutator<'_> {
     }
 }
 
+/// Collects the parse trees of interesting inputs into the state's
+/// [`NautilusChunksMetadata`] chunk store, which the splice mutator
+/// (`NautilusSpliceMutator`) recombines. Never marks inputs interesting.
+///
+/// This is libafl's `NautilusFeedback` without its `load_input_into` call:
+/// that call fails with "The testcase is not associated with an id" when
+/// `append_metadata` runs during `add_input` (initial seeds), before the
+/// testcase has a corpus id. The input is already inside the testcase, so we
+/// clone it from there directly.
+pub struct ChunksFeedback<'a> {
+    ctx: &'a Context,
+}
+
+impl<'a> ChunksFeedback<'a> {
+    /// Creates the feedback; `context` is the grammar context.
+    pub fn new(context: &'a NautilusContext) -> Self {
+        Self { ctx: &context.ctx }
+    }
+}
+
+impl<S> StateInitializer<S> for ChunksFeedback<'_> {}
+
+impl Named for ChunksFeedback<'_> {
+    fn name(&self) -> &Cow<'static, str> {
+        static NAME: Cow<'static, str> = Cow::Borrowed("ChunksFeedback");
+        &NAME
+    }
+}
+
+impl<EM, OT, S> Feedback<EM, NautilusInput, OT, S> for ChunksFeedback<'_>
+where
+    S: HasMetadata,
+{
+    fn append_metadata(
+        &mut self,
+        state: &mut S,
+        _manager: &mut EM,
+        _observers: &OT,
+        testcase: &mut Testcase<NautilusInput>,
+    ) -> Result<(), Error> {
+        let Some(input) = testcase.input() else {
+            return Ok(());
+        };
+        let meta = state
+            .metadata_map_mut()
+            .get_mut::<NautilusChunksMetadata>()
+            .expect("NautilusChunksMetadata not in the state");
+        meta.cks.add_tree(input.tree.clone(), self.ctx);
+        Ok(())
+    }
+
+    fn last_result(&self) -> Result<bool, Error> {
+        Ok(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,6 +317,30 @@ mod tests {
             }
         }
         assert!(changed, "body never changed in 500 mutations");
+    }
+
+    #[test]
+    fn chunks_feedback_collects_trees_without_a_corpus_id() {
+        let ctx = test_grammar();
+        let mut state = state(5);
+        let dir = std::env::temp_dir().join(format!(
+            "chunks_test_{}_{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        state.metadata_map_mut().insert(NautilusChunksMetadata::new(
+            dir.to_string_lossy().into_owned(),
+        ));
+        let input = generate_input(&ctx, &mut state);
+        // A testcase without any corpus id, exactly as during add_input(seeds):
+        // this must not fail with "not associated with an id".
+        let mut testcase = Testcase::new(input);
+        let mut fb = ChunksFeedback::new(&ctx);
+        fb.append_metadata(&mut state, &mut (), &(), &mut testcase)
+            .unwrap();
+        let meta = state.metadata_map().get::<NautilusChunksMetadata>().unwrap();
+        assert_eq!(meta.cks.trees(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

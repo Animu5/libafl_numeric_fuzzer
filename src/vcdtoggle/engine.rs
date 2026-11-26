@@ -69,11 +69,16 @@ pub fn run(cfg: &EngineConfig) -> Result<ToggleMetrics, String> {
     let mut waveform = stream_read(cfg.input_file, &load_options())
         .map_err(|err| format!("Unable to read file {}: {err:?}", cfg.input_file.display()))?;
     let target_scope = lookup_target(waveform.hierarchy(), cfg.target_scope)?;
-    let signal_refs = unique_signal_refs(waveform.hierarchy(), target_scope, cfg.excluded);
-    let num_slots = num_slots(&signal_refs);
-    // The clock is looked up separately: it is never a counted signal (its name
-    // is filtered out), but its rising edges give the simulated cycle count.
+    // The clock is looked up separately and is never a counted signal: its
+    // rising edges give the simulated cycle count. It is removed from the kept
+    // signals even when an alias variable with a non-clock name shares its
+    // signal, so the fast scanner can always give it a dedicated extra slot.
     let clock = lookup_clock(waveform.hierarchy(), target_scope);
+    let mut signal_refs = unique_signal_refs(waveform.hierarchy(), target_scope, cfg.excluded);
+    if let Some(clock) = clock {
+        signal_refs.retain(|&s| s != clock);
+    }
+    let num_slots = num_slots(&signal_refs);
 
     let fast = if cfg.is_vcd {
         fastvcd::run(cfg.input_file, waveform.hierarchy(), &signal_refs, clock)
@@ -129,6 +134,7 @@ pub fn run(cfg: &EngineConfig) -> Result<ToggleMetrics, String> {
         waveform.hierarchy(),
         target_scope,
         cfg.excluded,
+        clock,
         &toggles,
         &toggled_bits,
     );
@@ -323,11 +329,13 @@ impl BitMasks {
 
 /// Aggregates per-signal counts over the kept variables below the scope.
 /// Aliased variables each contribute (their bits and toggles), matching the
-/// per-variable semantics of the metrics.
+/// per-variable semantics of the metrics. The clock signal is skipped even if
+/// an alias variable made it pass the name filter.
 fn aggregate(
     hierarchy: &Hierarchy,
     target_scope: ScopeRef,
     excluded: &Excluded,
+    clock: Option<SignalRef>,
     toggles: &[u64],
     toggled_bits_per_signal: &[u32],
 ) -> (u64, u64, u64) {
@@ -336,7 +344,7 @@ fn aggregate(
     let mut total_bits = 0u64;
     for var_ref in hierarchy[target_scope].all_vars(hierarchy) {
         let var = &hierarchy[var_ref];
-        if !keep_signal(hierarchy, var, excluded) {
+        if !keep_signal(hierarchy, var, excluded) || Some(var.signal_ref()) == clock {
             continue;
         }
         let idx = var.signal_ref().index();
