@@ -312,9 +312,19 @@ fn simulator_timeout_is_reported_and_its_process_group_is_cleaned_up() {
     );
     // The simulator started (it recorded its child's pid) and the leaked child
     // of the first, timed-out invocation was cleaned up with the process group.
-    // Wait with a deadline: the supervisor's group kill may complete slightly
-    // after the timeout log.
-    let pid: i32 = first_pid.expect("simulator never started its child");
+    // Read the first pid from child.pids after the fuzzer exited, independently
+    // of whether the loop above observed the timeout: if the fuzzer exits right
+    // after a log read, the loop may never have captured the pid even though the
+    // file has it. Wait with a deadline afterwards: the supervisor's group kill
+    // may complete slightly after the timeout log.
+    let pid: i32 = first_pid
+        .or_else(|| {
+            fs::read_to_string(sim_work.join("child.pids"))
+                .ok()
+                .and_then(|s| s.lines().next().map(str::trim).map(str::to_owned))
+                .and_then(|s| s.parse().ok())
+        })
+        .expect("simulator never started its child");
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut alive = true;
     while Instant::now() < deadline {
