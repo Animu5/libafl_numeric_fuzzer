@@ -206,8 +206,8 @@ impl SimulationBackend {
             &config.simulator_args,
         )
         .map_err(EvaluationError::Fatal)?;
-        let excluded = vcdtoggle::excludes::load(config.exclude_signal_file.as_deref())
-            .map_err(|e| {
+        let excluded =
+            vcdtoggle::excludes::load(config.exclude_signal_file.as_deref()).map_err(|e| {
                 EvaluationError::Fatal(format!(
                     "Cannot load exclusion file {:?}: {e}",
                     config.exclude_signal_file
@@ -338,11 +338,13 @@ impl SimulationBackend {
             self.config.target_scope,
             self.excluded.len()
         );
-        let metrics = vcdtoggle::analyze(vcd, &self.config.target_scope, &self.excluded).map_err(
-            |e| {
-                EvaluationError::Measurement(format!("VCD analysis of {} failed: {e}", vcd.display()))
-            },
-        )?;
+        let metrics =
+            vcdtoggle::analyze(vcd, &self.config.target_scope, &self.excluded).map_err(|e| {
+                EvaluationError::Measurement(format!(
+                    "VCD analysis of {} failed: {e}",
+                    vcd.display()
+                ))
+            })?;
         // The score is the toggle activity per simulated cycle (rising clock
         // edge in the VCD) scaled by the target clock frequency, i.e. the
         // expected changes per wall-clock second on the real chip. Using the
@@ -803,7 +805,10 @@ cp fixture.vcd "$vcd"
             Err(EvaluationError::Fatal(_))
         ));
         // A trace that is not a waveform at all fails the in-process analysis.
-        Fixture::script(&fixture.simulator, "printf 'waveform' > \"$2\"; printf '%s' \"$2\" > vcd-path");
+        Fixture::script(
+            &fixture.simulator,
+            "printf 'waveform' > \"$2\"; printf '%s' \"$2\" > vcd-path",
+        );
         let mut backend = SimulationBackend::new(fixture.config()).unwrap();
         let result = backend.evaluate(&fixture.elf);
         assert!(
@@ -839,6 +844,62 @@ cp fixture.vcd "$vcd"
         assert!(matches!(error, EvaluationError::Candidate(_)));
         assert!(error.to_string().contains("timed out"));
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn alternating_failure_categories_keep_separate_counters() {
+        let fixture = Fixture::new();
+        fixture.success_scripts();
+        let mut backend = SimulationBackend::new(fixture.config()).unwrap();
+        // Interleave candidate (nonzero exit) and measurement (no VCD) failures;
+        // the candidate counter must still reach its threshold.
+        for _ in 0..4 {
+            Fixture::script(&fixture.simulator, "exit 1");
+            assert!(matches!(
+                backend.evaluate(&fixture.elf),
+                Err(EvaluationError::Candidate(_))
+            ));
+            Fixture::script(&fixture.simulator, "exit 0");
+            assert!(matches!(
+                backend.evaluate(&fixture.elf),
+                Err(EvaluationError::Measurement(_))
+            ));
+        }
+        for _ in 4..(MAX_CANDIDATE_FAILURES - 1) {
+            Fixture::script(&fixture.simulator, "exit 1");
+            assert!(matches!(
+                backend.evaluate(&fixture.elf),
+                Err(EvaluationError::Candidate(_))
+            ));
+        }
+        Fixture::script(&fixture.simulator, "exit 1");
+        assert!(matches!(
+            backend.evaluate(&fixture.elf),
+            Err(EvaluationError::Fatal(_))
+        ));
+    }
+
+    #[test]
+    fn successful_run_resets_the_measurement_failure_counter() {
+        let fixture = Fixture::new();
+        fixture.success_scripts();
+        let mut backend = SimulationBackend::new(fixture.config()).unwrap();
+        // MAX-1 measurement failures (simulator ok, no VCD produced).
+        Fixture::script(&fixture.simulator, "exit 0");
+        for _ in 1..MAX_MEASUREMENT_FAILURES {
+            assert!(matches!(
+                backend.evaluate(&fixture.elf),
+                Err(EvaluationError::Measurement(_))
+            ));
+        }
+        // A success resets the counter: one more measurement failure is not fatal.
+        fixture.success_scripts();
+        assert!(backend.evaluate(&fixture.elf).is_ok());
+        Fixture::script(&fixture.simulator, "exit 0");
+        assert!(matches!(
+            backend.evaluate(&fixture.elf),
+            Err(EvaluationError::Measurement(_))
+        ));
     }
 
     #[test]

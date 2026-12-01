@@ -26,9 +26,12 @@ pub enum Metric {
 
 /// A validated score, the optional bit-level toggle coverage, and the trace map.
 ///
-/// For the simulation backend the trace map (one saturating toggle count per
-/// traced signal, from the integrated VCD analysis) is the primary feedback;
-/// the score (toggle activity) is the secondary metric used for best tracking.
+/// For the simulation backend there are two primary feedback criteria: the
+/// trace map (one saturating toggle count per traced signal, from the
+/// integrated VCD analysis) and the bit-level toggle coverage — an input is
+/// interesting when it raises a map entry above the history or sets a coverage
+/// record. The score (toggle activity per simulated cycle times the target
+/// clock) is used for best tracking.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evaluation {
     metric: Metric,
@@ -43,10 +46,14 @@ pub fn format_percentage(fraction: f64) -> String {
     format!("{:.2}%", fraction * 100.0)
 }
 
-/// Formats an optional simulation percentage for logs and records; `None`
-/// (hardware backend, which has no trace map) renders as `0.00%`.
+/// Formats an optional simulation percentage for logs and records. `None`
+/// (hardware backend, which has no trace map) renders as `n/a` — a missing
+/// metric is not a measured zero.
 pub fn format_optional_percentage(fraction: Option<f64>) -> String {
-    format_percentage(fraction.unwrap_or(0.0))
+    match fraction {
+        Some(fraction) => format_percentage(fraction),
+        None => "n/a".to_string(),
+    }
 }
 
 impl Evaluation {
@@ -197,7 +204,27 @@ mod tests {
             assert_eq!(result.map_coverage(), Some(2.0 / 3.0));
             assert_eq!(result.trace_map(), Some(&[0, 3, 255][..]));
         }
-        assert_eq!(Evaluation::toggle_metrics(0.0, 0.0, vec![]).unwrap().map_coverage(), Some(0.0));
+        assert_eq!(
+            Evaluation::toggle_metrics(0.0, 0.0, vec![])
+                .unwrap()
+                .map_coverage(),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn optional_percentages_distinguish_missing_from_measured_zero() {
+        // Hardware has no simulation metrics: render as n/a, never as 0.00%.
+        assert_eq!(format_optional_percentage(None), "n/a");
+        // Valid simulation values keep two decimals; an empty map is a real 0.00%.
+        assert_eq!(format_optional_percentage(Some(0.6)), "60.00%");
+        assert_eq!(format_optional_percentage(Some(0.0)), "0.00%");
+        assert_eq!(
+            Evaluation::toggle_metrics(1.0, 0.5, vec![])
+                .unwrap()
+                .map_coverage(),
+            Some(0.0)
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{executable as script, TRACE_VCD};
+use common::{TRACE_VCD, executable as script};
 use std::{
     fs,
     os::unix::process::CommandExt,
@@ -11,7 +11,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-
 
 /// Spawns the supervisor the way `SimulationBackend::run` does:
 /// `--internal-simulation-supervisor <elf> <simulator> <working_dir> <vcd> <secs> <nanos> <args...>`
@@ -66,7 +65,13 @@ fn parent_process_helper() {
     let dir = PathBuf::from(dir);
     let elf = dir.join("program.elf");
     let vcd = dir.join("trace.vcd");
-    let mut supervisor = spawn_supervisor(&dir, &elf, &dir.join("simulator"), &vcd, &["{elf}", "{vcd}"]);
+    let mut supervisor = spawn_supervisor(
+        &dir,
+        &elf,
+        &dir.join("simulator"),
+        &vcd,
+        &["{elf}", "{vcd}"],
+    );
     // Keep the pipes open and drain them: closing the readers makes the
     // supervisor's logging fail (EPIPE) and it exits before running the simulator.
     let mut out = supervisor.stdout.take().unwrap();
@@ -88,7 +93,10 @@ fn parent_process_helper() {
     let status = supervisor.wait().unwrap();
     let out = drain_out.join().unwrap();
     let err = drain_err.join().unwrap();
-    assert!(status.success(), "supervisor exited {status}; stdout: {out}; stderr: {err}");
+    assert!(
+        status.success(),
+        "supervisor exited {status}; stdout: {out}; stderr: {err}"
+    );
 }
 
 #[test]
@@ -100,7 +108,13 @@ fn supervisor_runs_simulator_and_leaves_the_trace_for_in_process_analysis() {
     fs::write(&elf, b"ELF").unwrap();
     fs::write(path.join("trace.vcd.src"), TRACE_VCD).unwrap();
     script(&path.join("simulator"), "cp trace.vcd.src \"$2\"");
-    let mut child = spawn_supervisor(path, &elf, &path.join("simulator"), &vcd, &["{elf}", "{vcd}"]);
+    let mut child = spawn_supervisor(
+        path,
+        &elf,
+        &path.join("simulator"),
+        &vcd,
+        &["{elf}", "{vcd}"],
+    );
     let _liveness = child.stdin.take().unwrap();
     let result = child.wait_with_output().unwrap();
     assert!(
@@ -121,7 +135,13 @@ fn supervisor_reports_missing_trace_as_measurement_error() {
     let vcd = path.join("trace.vcd");
     fs::write(&elf, b"ELF").unwrap();
     script(&path.join("simulator"), "exit 0");
-    let mut child = spawn_supervisor(path, &elf, &path.join("simulator"), &vcd, &["{elf}", "{vcd}"]);
+    let mut child = spawn_supervisor(
+        path,
+        &elf,
+        &path.join("simulator"),
+        &vcd,
+        &["{elf}", "{vcd}"],
+    );
     let _liveness = child.stdin.take().unwrap();
     let result = child.wait_with_output().unwrap();
     assert_eq!(result.status.code(), Some(11));
@@ -195,4 +215,109 @@ fn supervisor_cleans_up_after_parent_is_killed() {
         !path.join("marker").exists(),
         "simulation child survived parent death"
     );
+}
+
+#[test]
+fn simulator_timeout_is_reported_and_its_process_group_is_cleaned_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    // Build environment with a copying Makefile.
+    let build = path.join("build");
+    fs::create_dir_all(build.join("src")).unwrap();
+    fs::write(
+        build.join("Makefile"),
+        "snippet.elf: src/snippet.S\n\tcp $< $@\n",
+    )
+    .unwrap();
+    // Simulator that leaks a background child and then hangs: the supervisor
+    // must time out and SIGKILL the whole process group.
+    let sim_work = path.join("simwork");
+    fs::create_dir(&sim_work).unwrap();
+    script(
+        &path.join("simulator"),
+        "sleep 60 & echo $! > child.pid; wait",
+    );
+    let solutions = path.join("solutions");
+    let log = path.join("fuzzer.log");
+    fs::create_dir_all(path.join("traces")).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_libafl_fuzzer"))
+        .args(["--backend", "simulation", "--assembly-environment"])
+        .arg(&build)
+        .args([
+            "--grammar-seeds",
+            "2",
+            "--riscv-toolpath",
+            "/opt/riscv",
+            "--solutions-path",
+        ])
+        .arg(&solutions)
+        .arg("--log-file")
+        .arg(&log)
+        .arg("--log-level")
+        .arg("debug")
+        .arg("--monitor")
+        .arg("none")
+        .arg("--simulator-path")
+        .arg(path.join("simulator"))
+        .arg("--simulator-working-dir")
+        .arg(&sim_work)
+        .arg("--simulator-timeout-ms")
+        .arg("1500")
+        .args([
+            "--target-scope",
+            "TOP.dut",
+            "--simulator-arg={elf}",
+            "--simulator-arg={vcd}",
+        ])
+        .arg("--vcd-dir")
+        .arg(path.join("traces"))
+        .env("TERM", "xterm")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Wait until a real timeout was reported through the production supervisor
+    // path (not just a bounded test duration).
+    let start = Instant::now();
+    let mut timed_out_reported = false;
+    while start.elapsed() < Duration::from_secs(30) {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        timed_out_reported = fs::read_to_string(&log)
+            .map(|l| l.contains("Simulator timed out") && l.contains("timed_out=true"))
+            .unwrap_or(false);
+        if timed_out_reported {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if child.try_wait().unwrap().is_none() {
+        child.kill().unwrap();
+    }
+    let _ = child.wait();
+    let log_text = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        timed_out_reported,
+        "no simulator timeout reported through the production path; log:\n{log_text}"
+    );
+    // The simulator started (it wrote its child's pid) and the leaked child
+    // was cleaned up with the process group. Wait with a deadline: the
+    // supervisor's group kill may complete slightly after the timeout log.
+    let pid: i32 = fs::read_to_string(sim_work.join("child.pid"))
+        .expect("simulator never started its child")
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut alive = true;
+    while Instant::now() < deadline {
+        alive = unsafe { libc::kill(pid, 0) } == 0;
+        if !alive {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!alive, "simulator child {pid} survived the timeout cleanup");
 }

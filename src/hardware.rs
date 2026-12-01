@@ -270,6 +270,67 @@ mod tests {
     }
 
     #[test]
+    fn alternating_failure_categories_keep_separate_counters() {
+        // Target failures must reach their abort threshold despite interleaved
+        // measurement failures (and vice versa): one category's failures never
+        // reset the other's counter.
+        let state = Rc::new(RefCell::new(State {
+            fail_load: true,
+            ..State::default()
+        }));
+        let mut be = backend(&state);
+        for _ in 0..4 {
+            assert!(matches!(
+                be.evaluate(Path::new("snippet.elf")),
+                Err(EvaluationError::Candidate(_))
+            ));
+            state.borrow_mut().fail_load = false;
+            state.borrow_mut().fail_measure = true;
+            assert!(matches!(
+                be.evaluate(Path::new("snippet.elf")),
+                Err(EvaluationError::Measurement(_))
+            ));
+            state.borrow_mut().fail_load = true;
+            state.borrow_mut().fail_measure = false;
+        }
+        // target=4, measurement=4 here; 5 more target failures, then the limit.
+        for _ in 4..(MAX_TARGET_FAILURES - 1) {
+            assert!(matches!(
+                be.evaluate(Path::new("snippet.elf")),
+                Err(EvaluationError::Candidate(_))
+            ));
+        }
+        assert!(matches!(
+            be.evaluate(Path::new("snippet.elf")),
+            Err(EvaluationError::Fatal(_))
+        ));
+
+        // Other direction, fresh backend: measurement failures reach their
+        // (lower) threshold despite interleaved target failures.
+        let state2 = Rc::new(RefCell::new(State::default()));
+        let mut backend2 = backend(&state2);
+        for _ in 0..(MAX_MEASUREMENT_FAILURES - 1) {
+            state2.borrow_mut().fail_measure = true;
+            assert!(matches!(
+                backend2.evaluate(Path::new("snippet.elf")),
+                Err(EvaluationError::Measurement(_))
+            ));
+            state2.borrow_mut().fail_measure = false;
+            state2.borrow_mut().fail_load = true;
+            assert!(matches!(
+                backend2.evaluate(Path::new("snippet.elf")),
+                Err(EvaluationError::Candidate(_))
+            ));
+            state2.borrow_mut().fail_load = false;
+        }
+        state2.borrow_mut().fail_measure = true;
+        assert!(matches!(
+            backend2.evaluate(Path::new("snippet.elf")),
+            Err(EvaluationError::Fatal(_))
+        ));
+    }
+
+    #[test]
     fn successful_measurement_resets_both_failure_counters() {
         let state = Rc::new(RefCell::new(State {
             fail_load: true,

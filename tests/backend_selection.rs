@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{executable, TRACE_VCD};
+use common::{TRACE_VCD, executable};
 use std::{
     fs,
     process::{Command, Stdio},
@@ -17,6 +17,9 @@ fn selected_simulation_builds_and_evaluates_a_grammar_input_without_hardware() {
     let simulator = simulation_fixture(root);
     let solutions = root.join("solutions");
     let log = root.join("fuzzer.log");
+    // Isolated per-test VCD directory: no repository-local traces, and no
+    // interference with other concurrently running fuzzer processes.
+    fs::create_dir_all(root.join("traces")).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_libafl_fuzzer"))
         .args(["--backend", "simulation", "--assembly-environment"])
         .arg(root.join("build"))
@@ -38,6 +41,8 @@ fn selected_simulation_builds_and_evaluates_a_grammar_input_without_hardware() {
             "--simulator-arg={elf}",
             "--simulator-arg={vcd}",
         ])
+        .arg("--vcd-dir")
+        .arg(root.join("traces"))
         .env("TERM", "xterm")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -173,14 +178,16 @@ fn log_level_and_log_monitor_write_progress_to_the_log_file() {
     );
     // The headless `log` monitor writes periodic stats lines.
     assert!(log.contains("execs="), "log: {log}");
-    // Trace directories stay inside the temporary fixture directory and do
-    // not leak into the repository working directory.
-    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let leaked = fs::read_dir(repo).unwrap().any(|e| {
-        e.unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with("numeric-fuzzer-vcd-")
-    });
-    assert!(!leaked, "trace directory leaked into {repo:?}");
+    // Isolation: the analyzed trace lived under this test's own --vcd-dir, not
+    // in the repository or the default location. (No leftover-directory
+    // assertion: the fuzzer is killed as soon as the assertions are satisfiable,
+    // which can race the cleanup of the next in-flight run; per-run cleanup is
+    // covered by the simulation unit tests.)
+    let traces = root.join("traces").to_string_lossy().into_owned();
+    assert!(
+        log.lines()
+            .filter(|l| l.contains("Analyzing VCD"))
+            .all(|l| l.contains(&traces)),
+        "trace analyzed outside the test's vcd dir; log: {log}"
+    );
 }
