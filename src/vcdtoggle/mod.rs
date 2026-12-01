@@ -126,6 +126,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn trace_map_is_compacted_to_counted_signals() {
+        // The clock signal has the highest index in the fixture; it is never
+        // counted, and excluded signals must not leave gap slots either: the
+        // map covers only the counted signals, so map coverage is not depressed
+        // by permanently-zero slots.
+        let file = write_temp(VCD);
+        let excluded = Default::default();
+        let metrics = analyze(file.path(), "TOP.dut", &excluded).unwrap();
+        // value (index 0) and nibble (index 1) are counted; clock (index 2) is not.
+        assert_eq!(metrics.trace_map().len(), 2);
+
+        let mut excluded = excludes::Excluded::new();
+        excluded.insert("TOP.dut.nibble".to_string());
+        let metrics = analyze(file.path(), "TOP.dut", &excluded).unwrap();
+        assert_eq!(metrics.trace_map(), vec![2]);
+    }
+
     /// Asserts fast-scanner and wellen-fallback results are identical.
     fn assert_fast_fallback_parity(vcd: &str, excluded: &excludes::Excluded) {
         // A `$comment` in the body is outside the fast scanner's strict subset,

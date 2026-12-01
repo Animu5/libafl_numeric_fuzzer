@@ -112,7 +112,7 @@ The built ELF is then evaluated: loaded and measured on hardware, simulated and 
 
 To regenerate `grammars/riscv64g.json` after editing the vendored grammar, run `python3 tools/g4_to_nautilus.py grammars/RISCV64G.g4 grammars/riscv64g.json` and commit the result.
 
-Interesting inputs are saved to the solutions directory. On hardware an input is interesting when it sets a new best F1 delta; it is logged as `New best measurement delta: <value>` and the delta is in the file name. In simulation an input is interesting when its trace map raises a toggle count never seen before OR when its bit-level toggle coverage sets a new record (logged as `New best toggle coverage: <pct>`); if it also sets the best toggle activity, the activity is in the file name (`<NNNN>_toggle_activity_<score>`), otherwise a coverage record is named `<NNNN>_coverage_<cov>`. Activity naming takes precedence when both apply. Each saved input is also stored as assembly, next to the input as `<name>.S` (the complete built program, starting with the `init.inc` include line). The assembly of the current best input is kept in `best.S`, so on an interrupt (Ctrl-C) the best snippet so far is always on disk.
+Interesting inputs are saved to the solutions directory. On hardware an input is interesting when it sets a new best F1 delta; it is logged as `New best measurement delta: <value>` and the delta is in the file name. In simulation an input is interesting when its trace map raises a toggle count never seen before OR when its bit-level toggle coverage or map coverage sets a new record (logged as `New best toggle coverage: <pct>` / `New best map coverage: <pct>`); if it also sets the best toggle activity, the activity is in the file name (`<NNNN>_toggle_activity_<score>`), otherwise a coverage record is named `<NNNN>_coverage_<cov>` or `<NNNN>_map_coverage_<cov>`. Activity naming takes precedence when both apply. Each saved input is also stored as assembly, next to the input as `<name>.S` (the complete built program, starting with the `init.inc` include line). The assembly of the current best input is kept in `best.S`, so on an interrupt (Ctrl-C) the best snippet so far is always on disk.
 
 ## Logging
 
@@ -191,10 +191,11 @@ cycles (both in the fast scanner and in the wellen fallback). `toggle_activity`
 second on the real chip — independent of the simulator's own clock (Verilator
 VCDs, for example, are timestamped at 1 GHz, not at the target's clock). The
 debug log shows `toggles`, `cycles`, the simulated duration, the per-cycle
-activity and the resulting score for every run. The trace map and the bit-level toggle coverage are the two primary
-feedback criteria: an input is interesting when it raises any map entry above
-everything seen before or exceeds the best coverage seen so far. `toggle_activity`
-is the score used for best tracking (`best.S` and the global best);
+activity and the resulting score for every run. The trace map and the coverage records (bit-level toggle coverage and map
+coverage) are the primary feedback criteria: an input is interesting when it
+raises any map entry above everything seen before or exceeds the best coverage
+seen so far. `toggle_activity` is the score used for best tracking (`best.S`
+and the global best);
 both may be zero for an empty selection or a trace without a clock or
 timestamps. Keep the scope, exclusions and simulation window consistent between
 runs. Use separate solutions directories for hardware, simulation and changed

@@ -1,11 +1,12 @@
 //! The LibAFL feedback that decides which inputs are interesting.
 //!
-//! For the simulation backend there are two primary metrics: the trace map
-//! carried by [`Evaluation`] (a run is interesting when it raises any map entry
-//! above the history) and the bit-level toggle coverage (a run is interesting
-//! when it exceeds the best coverage seen so far). The scalar score (toggle
-//! activity, or the power delta on hardware) is the secondary metric used for
-//! `best.S` and the shared global-best record. See [`NumericFeedback`].
+//! For the simulation backend the primary metrics are the trace map carried by
+//! [`Evaluation`] (a run is interesting when it raises any map entry above the
+//! history) plus the two coverage records: bit-level toggle coverage and map
+//! coverage (a run is interesting when either exceeds the best seen so far). The
+//! scalar score (toggle activity, or the power delta on hardware) is the
+//! secondary metric used for `best.S` and the shared global-best record. See
+//! [`NumericFeedback`].
 
 use crate::evaluation::{Evaluation, Metric};
 use libafl::{
@@ -48,7 +49,8 @@ pub struct Shared {
 /// exchange between parallel workers is handled by the LLMP event manager; the
 /// feedback only persists the global best to `parallel-exchange/global-best.txt`
 /// in parallel mode. Assembly for new best inputs is saved next to the input
-/// and as `best.S`; coverage-record inputs are saved as `<NNNN>_coverage_<cov>`.
+/// and as `best.S`; coverage-record inputs are saved as `<NNNN>_coverage_<cov>`
+/// or `<NNNN>_map_coverage_<cov>`.
 #[derive(Clone, Debug)]
 pub struct NumericFeedback {
     /// Highest score seen so far (secondary metric).
@@ -56,6 +58,9 @@ pub struct NumericFeedback {
     /// Highest bit-level toggle coverage seen so far (primary metric on the
     /// simulation backend).
     best_coverage: f64,
+    /// Highest map coverage (fraction of traced signals toggled) seen so far
+    /// (primary metric on the simulation backend).
+    best_map_coverage: f64,
     /// Trace map history: per-slot maximum seen so far.
     history: Vec<u8>,
     /// Scores of different metrics must never be compared.
@@ -63,8 +68,10 @@ pub struct NumericFeedback {
     /// Result of the last `is_interesting` call.
     last: bool,
     last_best: bool,
-    /// Whether the last run set a new coverage record (simulation backend).
+    /// Whether the last run set a new bit-coverage record (simulation backend).
     last_coverage_best: bool,
+    /// Whether the last run set a new map-coverage record (simulation backend).
+    last_map_coverage_best: bool,
     /// Number of testcases saved, used in the filename.
     count: u64,
     /// Evaluation of the last run, recorded in the testcase filename.
@@ -86,11 +93,13 @@ impl NumericFeedback {
         Self {
             best: f64::MIN,
             best_coverage: f64::MIN,
+            best_map_coverage: f64::MIN,
             history: Vec::new(),
             metric: None,
             last: false,
             last_best: false,
             last_coverage_best: false,
+            last_map_coverage_best: false,
             count: 0,
             last_evaluation: None,
             last_assembly: None,
@@ -118,9 +127,9 @@ impl<S> StateInitializer<S> for NumericFeedback {}
 
 impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
     /// Interesting if the trace map raises any entry above the history or the
-    /// bit-level toggle coverage sets a new record (both primary on the
-    /// simulation backend). Without a trace map (hardware backend) a new maximum
-    /// score is interesting instead. The score is tracked separately as the
+    /// bit-level toggle coverage or map coverage sets a new record (all primary
+    /// on the simulation backend). Without a trace map (hardware backend) a new
+    /// maximum score is interesting instead. The score is tracked separately as the
     /// secondary metric for best persistence.
     fn is_interesting(
         &mut self,
@@ -138,6 +147,7 @@ impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
         self.last_assembly = self.shared.assembly.borrow_mut().take();
         self.last_best = false;
         self.last_coverage_best = false;
+        self.last_map_coverage_best = false;
         let interesting = match &self.last_evaluation {
             Some(evaluation) => {
                 if self
@@ -179,6 +189,17 @@ impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
                     tracing::info!(
                         "New best toggle coverage: {} (activity {} changes/s)",
                         crate::evaluation::format_percentage(coverage),
+                        evaluation.score()
+                    );
+                }
+                if let Some(map_coverage) = evaluation.map_coverage()
+                    && map_coverage > self.best_map_coverage
+                {
+                    self.best_map_coverage = map_coverage;
+                    self.last_map_coverage_best = true;
+                    tracing::info!(
+                        "New best map coverage: {} (activity {} changes/s)",
+                        crate::evaluation::format_percentage(map_coverage),
                         evaluation.score()
                     );
                 }
@@ -227,7 +248,7 @@ impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
                 }
 
                 if evaluation.trace_map().is_some() {
-                    novel || self.last_coverage_best
+                    novel || self.last_coverage_best || self.last_map_coverage_best
                 } else {
                     self.last_best
                 }
@@ -261,6 +282,10 @@ impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
                 evaluation
                     .toggle_coverage()
                     .map(|coverage| format!("coverage_{coverage:.6}"))
+            } else if self.last_map_coverage_best {
+                evaluation
+                    .map_coverage()
+                    .map(|map_coverage| format!("map_coverage_{map_coverage:.6}"))
             } else {
                 None
             }
@@ -509,6 +534,52 @@ mod tests {
         assert_eq!(
             testcase.filename().as_deref(),
             Some("0002_coverage_0.800000")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn map_coverage_record_is_saved_with_its_own_label() {
+        let (mut f, shared, dir) = feedback();
+        *shared.assembly.borrow_mut() = Some("nop".into());
+        // First run: novel map, bit-coverage record and map-coverage record (1/3).
+        assert!(run_toggle(&mut f, 42.0, 0.5, &[3, 0, 0]).unwrap());
+        assert!(f.last_map_coverage_best);
+        // Same bit coverage, second slot toggles: map coverage 2/3 = record, not
+        // the activity best.
+        assert!(run_toggle(&mut f, 10.0, 0.5, &[3, 1, 0]).unwrap());
+        assert!(f.last_map_coverage_best);
+        assert!(!f.last_best);
+        // Equal map coverage is not a new record.
+        assert!(!run_toggle(&mut f, 10.0, 0.5, &[3, 1, 0]).unwrap());
+        assert!(!f.last_map_coverage_best);
+
+        let mut testcase = Testcase::new(BytesInput::new(vec![]));
+        <NumericFeedback as Feedback<(), BytesInput, (), ()>>::append_metadata(
+            &mut f,
+            &mut (),
+            &mut (),
+            &(),
+            &mut testcase,
+        )
+        .unwrap();
+        // The last run was not a record: import. Then a new map-coverage record
+        // is saved with the map_coverage label.
+        assert_eq!(testcase.filename().as_deref(), Some("import-0001"));
+        assert!(run_toggle(&mut f, 11.0, 0.5, &[3, 1, 1]).unwrap());
+        assert!(f.last_map_coverage_best);
+        let mut testcase = Testcase::new(BytesInput::new(vec![]));
+        <NumericFeedback as Feedback<(), BytesInput, (), ()>>::append_metadata(
+            &mut f,
+            &mut (),
+            &mut (),
+            &(),
+            &mut testcase,
+        )
+        .unwrap();
+        assert_eq!(
+            testcase.filename().as_deref(),
+            Some("0002_map_coverage_1.000000")
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -55,8 +55,8 @@ impl ToggleMetrics {
         }
     }
 
-    /// The trace map: one saturating toggle count per signal slot, to be used
-    /// as the primary coverage map for feedback.
+    /// The trace map: one saturating toggle count per counted signal (compacted,
+    /// no gap slots), to be used as the primary coverage map for feedback.
     pub fn trace_map(&self) -> Vec<u8> {
         self.per_signal_toggles
             .iter()

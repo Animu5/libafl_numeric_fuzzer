@@ -26,12 +26,12 @@ pub enum Metric {
 
 /// A validated score, the optional bit-level toggle coverage, and the trace map.
 ///
-/// For the simulation backend there are two primary feedback criteria: the
-/// trace map (one saturating toggle count per traced signal, from the
-/// integrated VCD analysis) and the bit-level toggle coverage — an input is
-/// interesting when it raises a map entry above the history or sets a coverage
-/// record. The score (toggle activity per simulated cycle times the target
-/// clock) is used for best tracking.
+/// For the simulation backend the primary feedback criteria are the trace map
+/// (one saturating toggle count per counted signal, from the integrated VCD
+/// analysis) and the coverage records (bit-level toggle coverage and map
+/// coverage) — an input is interesting when it raises a map entry above the
+/// history or sets a coverage record. The score (toggle activity per simulated
+/// cycle times the target clock) is used for best tracking.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evaluation {
     metric: Metric,

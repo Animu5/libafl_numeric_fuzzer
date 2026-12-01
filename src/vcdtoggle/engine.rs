@@ -41,7 +41,8 @@ pub struct ToggleMetrics {
     /// Rising edges of the clock signal = simulated cycles.
     pub cycles: u64,
     pub timescale: Option<Timescale>,
-    /// Toggles per signal, indexed by signal slot; the trace map is built from this.
+    /// Toggles per counted signal, compacted to the selected signals (no gap
+    /// slots for excluded signals or the clock); the trace map is built from this.
     pub per_signal_toggles: Vec<u64>,
 }
 
@@ -124,6 +125,13 @@ pub fn run(cfg: &EngineConfig) -> Result<ToggleMetrics, String> {
 
     let (total_toggles, toggled_bits, total_bits) =
         aggregate(waveform.hierarchy(), &selection, &toggles, &toggled_bits);
+    // Compact the trace map to the counted signals: the slot vector spans up
+    // to the highest selected signal index, so excluded signals and the clock
+    // would otherwise occupy permanently-zero slots and depress map coverage.
+    let per_signal_toggles = signal_refs
+        .iter()
+        .map(|&signal| toggles[signal.index()])
+        .collect();
     Ok(ToggleMetrics {
         total_toggles,
         toggled_bits,
@@ -132,7 +140,7 @@ pub fn run(cfg: &EngineConfig) -> Result<ToggleMetrics, String> {
         last_timestamp,
         cycles,
         timescale: waveform.hierarchy().timescale(),
-        per_signal_toggles: toggles,
+        per_signal_toggles,
     })
 }
 
