@@ -73,10 +73,11 @@ struct Stmt {
 /// in the Go original the machine panics on the out-of-range array index and
 /// the gate recovers that as an error, so the net behavior is a rejection.
 fn parse_reg(s: &str) -> Result<usize, GateError> {
-    let (prefix, num) = s.split_at(1);
-    if prefix != "x" && prefix != "f" {
+    // strip_prefix (not split_at) so an empty operand or a non-ASCII first
+    // character is a rejection, not a panic on a UTF-8 boundary.
+    let Some(num) = s.strip_prefix(['x', 'f']) else {
         return Err(GateError(format!("bad register {s:?}")));
-    }
+    };
     match num.parse::<usize>() {
         Ok(n) if n < 32 => Ok(n),
         _ => Err(GateError(format!("bad register {s:?}"))),
@@ -572,5 +573,23 @@ mod tests {
     #[test]
     fn unknown_mnemonic_is_rejected() {
         assert!(gate("frobnicate x1,x2\n").is_err());
+    }
+
+    #[test]
+    fn malformed_register_operands_are_rejected_not_panics() {
+        // Empty base register: split_at(1) used to panic here.
+        assert!(gate("lw x1,0()\n").is_err());
+        // Non-ASCII first character: used to panic on a UTF-8 boundary.
+        assert!(gate("lw x1,0(é)\n").is_err());
+        assert!(gate("mv é1,x2\n").is_err());
+        // Out-of-range and non-numeric register numbers.
+        assert!(gate("mv x32,x1\n").is_err());
+        assert!(gate("mv x99,x1\n").is_err());
+        assert!(gate("mv x-1,x1\n").is_err());
+        assert!(gate("mv x,x1\n").is_err());
+        assert!(gate("mv q1,x1\n").is_err());
+        // Valid integer and float operands still parse.
+        assert!(gate("mv x0,x31\n").is_ok());
+        assert!(gate("fadd.s f0,f31,f30\n").is_ok());
     }
 }
