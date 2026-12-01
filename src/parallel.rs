@@ -105,26 +105,9 @@ pub fn update_global_best(
     let folder = root.join(&worker_name);
     fs::create_dir_all(&folder)?;
 
-    let mut assembly_file = tempfile::NamedTempFile::new_in(root)?;
-    assembly_file.write_all(assembly.as_bytes())?;
-    let assembly_path = folder.join(format!(
-        "assembly-{}",
-        assembly_file.path().file_name().unwrap().to_string_lossy()
-    ));
-    assembly_file
-        .persist_noclobber(&assembly_path)
-        .map_err(|e| e.error)?;
-
-    let mut input_file = tempfile::NamedTempFile::new_in(root)?;
-    input_file.write_all(input)?;
-    let input_path = folder.join(format!(
-        "input-{}",
-        input_file.path().file_name().unwrap().to_string_lossy()
-    ));
-    input_file
-        .persist_noclobber(&input_path)
-        .map_err(|e| e.error)?;
-
+    // Read and compare the current record first: candidate artifacts are only
+    // written when this update actually wins, so losing updates leave no
+    // unreferenced files behind.
     let record = root.join("global-best.txt");
     let best = match fs::read_to_string(&record) {
         Ok(content) => {
@@ -142,17 +125,37 @@ pub fn update_global_best(
     };
 
     if best.is_none_or(|score| evaluation.score() > score) {
+        let mut assembly_file = tempfile::NamedTempFile::new_in(root)?;
+        assembly_file.write_all(assembly.as_bytes())?;
+        let assembly_path = folder.join(format!(
+            "assembly-{}",
+            assembly_file.path().file_name().unwrap().to_string_lossy()
+        ));
+        assembly_file
+            .persist_noclobber(&assembly_path)
+            .map_err(|e| e.error)?;
+
+        let mut input_file = tempfile::NamedTempFile::new_in(root)?;
+        input_file.write_all(input)?;
+        let input_path = folder.join(format!(
+            "input-{}",
+            input_file.path().file_name().unwrap().to_string_lossy()
+        ));
+        input_file
+            .persist_noclobber(&input_path)
+            .map_err(|e| e.error)?;
+
         let mut temp = tempfile::NamedTempFile::new_in(root)?;
         writeln!(temp, "toggle_activity={}", evaluation.score())?;
         writeln!(
             temp,
             "toggle_coverage={}",
-            crate::evaluation::format_percentage(evaluation.toggle_coverage().unwrap_or(0.0))
+            crate::evaluation::format_optional_percentage(evaluation.toggle_coverage())
         )?;
         writeln!(
             temp,
             "map_coverage={}",
-            crate::evaluation::format_percentage(evaluation.map_coverage().unwrap_or(0.0))
+            crate::evaluation::format_optional_percentage(evaluation.map_coverage())
         )?;
         writeln!(temp, "worker={worker_name}")?;
         writeln!(
@@ -169,8 +172,8 @@ pub fn update_global_best(
         eprintln!(
             "New global best toggle activity: {} changes/s (coverage {}, map {}) ({worker_name})",
             evaluation.score(),
-            crate::evaluation::format_percentage(evaluation.toggle_coverage().unwrap_or(0.0)),
-            crate::evaluation::format_percentage(evaluation.map_coverage().unwrap_or(0.0))
+            crate::evaluation::format_optional_percentage(evaluation.toggle_coverage()),
+            crate::evaluation::format_optional_percentage(evaluation.map_coverage())
         );
     }
     drop(lock);
@@ -274,6 +277,62 @@ mod tests {
         );
         assert_eq!(fs::read(root.join(input)).unwrap(), [1]);
         assert!(prepare_exchange(temp.path(), 2).is_err());
+    }
+
+    #[test]
+    fn losing_update_writes_no_candidate_artifacts() {
+        let temp = tempfile::tempdir().unwrap();
+        prepare_exchange(temp.path(), 2).unwrap();
+        let root = temp.path().join("parallel-exchange");
+        // High score first, from worker 1.
+        update_global_best(
+            &root,
+            1,
+            &[1],
+            "assembly-high",
+            &Evaluation::toggle_metrics(2.0, 0.9, vec![1]).unwrap(),
+        )
+        .unwrap();
+        let record_before = fs::read_to_string(root.join("global-best.txt")).unwrap();
+        let worker1_files = fs::read_dir(root.join("worker-0001")).unwrap().count();
+
+        // A lower-scoring update from worker 0 must not write candidate
+        // artifacts and must not touch the record.
+        update_global_best(
+            &root,
+            0,
+            &[0],
+            "assembly-low",
+            &Evaluation::toggle_metrics(1.0, 0.5, vec![1]).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("global-best.txt")).unwrap(),
+            record_before
+        );
+        assert_eq!(
+            fs::read_dir(root.join("worker-0001")).unwrap().count(),
+            worker1_files
+        );
+        assert!(!fs::read_dir(root.join("worker-0000"))
+            .unwrap()
+            .any(|e| {
+                let name = e.unwrap().file_name().to_string_lossy().into_owned();
+                name.starts_with("input-") || name.starts_with("assembly-")
+            }));
+
+        // A malformed record is an error, not silently overwritten.
+        fs::write(root.join("global-best.txt"), "garbage\n").unwrap();
+        assert!(
+            update_global_best(
+                &root,
+                1,
+                &[1],
+                "x",
+                &Evaluation::toggle_metrics(3.0, 0.9, vec![1]).unwrap(),
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -217,13 +217,21 @@ where
         _observers: &OT,
         testcase: &mut Testcase<NautilusInput>,
     ) -> Result<(), Error> {
+        // The seed path always supplies both; anything else is a lifecycle bug
+        // and must surface as an error, not a silent skip or a panic.
         let Some(input) = testcase.input() else {
-            return Ok(());
+            return Err(Error::illegal_state(
+                "ChunksFeedback: testcase has no resident input; cannot collect splice chunks",
+            ));
         };
-        let meta = state
+        let Some(meta) = state
             .metadata_map_mut()
             .get_mut::<NautilusChunksMetadata>()
-            .expect("NautilusChunksMetadata not in the state");
+        else {
+            return Err(Error::illegal_state(
+                "ChunksFeedback: NautilusChunksMetadata not in the state; cannot collect splice chunks",
+            ));
+        };
         meta.cks.add_tree(input.tree.clone(), self.ctx);
         Ok(())
     }
@@ -340,6 +348,46 @@ mod tests {
             .unwrap();
         let meta = state.metadata_map().get::<NautilusChunksMetadata>().unwrap();
         assert_eq!(meta.cks.trees(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chunks_feedback_errors_on_missing_input_or_metadata() {
+        let ctx = test_grammar();
+        let mut state = state(6);
+        let dir = std::env::temp_dir().join(format!(
+            "chunks_test_{}_{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        state.metadata_map_mut().insert(NautilusChunksMetadata::new(
+            dir.to_string_lossy().into_owned(),
+        ));
+        let mut fb = ChunksFeedback::new(&ctx);
+
+        // No resident input: a descriptive error, not a silent skip.
+        let mut empty = Testcase::<NautilusInput>::new(NautilusInput::empty());
+        *empty.input_mut() = None;
+        let err = fb
+            .append_metadata(&mut state, &mut (), &(), &mut empty)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("no resident input"),
+            "unexpected error: {err}"
+        );
+
+        // Missing chunk metadata: a descriptive error, not a panic.
+        let input = generate_input(&ctx, &mut state);
+        let mut testcase = Testcase::new(input);
+        let mut bare_state = NopState::<NautilusInput>::new();
+        *bare_state.rand_mut() = StdRand::with_seed(7);
+        let err = fb
+            .append_metadata(&mut bare_state, &mut (), &(), &mut testcase)
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("NautilusChunksMetadata not in the state"),
+            "unexpected error: {err}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
