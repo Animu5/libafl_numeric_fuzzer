@@ -46,40 +46,7 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    /// A minimal VCD: `value` toggles twice, the 4-bit `nibble` changes once
-    /// (2 of 4 bits), and the 1-bit `clock` rises at #10 and #20 (2 cycles) and
-    /// falls at #15 and #25. `topgate` is an alias of the same signal (same VCD
-    /// identifier): its name passes the keep filter, so it exercises the rule
-    /// that the clock signal is never counted even when aliased. The last
-    /// timestamp is #25 while the last counted change is at #20, with a 1ns
-    /// timescale.
-    const VCD: &str = "\
-$timescale 1ns $end
-$scope module TOP $end
-$scope module dut $end
-$var wire 1 ! value $end
-$var wire 4 \" nibble $end
-$var wire 1 & clock $end
-$var wire 1 & topgate $end
-$upscope $end
-$upscope $end
-$enddefinitions $end
-#0
-0!
-b0000 \"
-0&
-#10
-1!
-b0101 \"
-1&
-#15
-0&
-#20
-0!
-1&
-#25
-0&
-";
+    const VCD: &str = crate::test_fixtures::CLOCK_ALIAS_VCD;
 
     fn write_temp(content: &str) -> tempfile::NamedTempFile {
         let mut file = tempfile::NamedTempFile::new().unwrap();

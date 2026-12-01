@@ -159,6 +159,48 @@ class Rule:
         self.is_fragment = is_fragment
 
 
+def parse_sequence(tokens, pos, stop_kinds, in_group):
+    """Parse one sequence of literals, sets, rule references (and one group
+    unless `in_group`) up to a token whose kind is in `stop_kinds`.
+    Returns (elements, new_pos)."""
+    seq = []
+    while pos < len(tokens) and tokens[pos].kind not in stop_kinds:
+        tok = tokens[pos]
+        if tok.kind == "lit":
+            seq.append(("lit", tok.value))
+            pos += 1
+        elif tok.kind == "set":
+            seq.append(("set", tok.value))
+            pos += 1
+        elif tok.kind == "ident":
+            seq.append(("ref", tok.value))
+            pos += 1
+        elif tok.kind == "(":
+            if in_group:
+                raise SyntaxError("nested groups are not supported")
+            pos += 1
+            group_alts = []
+            while True:
+                gseq, pos = parse_sequence(tokens, pos, ("|", ")"), in_group=True)
+                group_alts.append(gseq)
+                if tokens[pos].kind == "|":
+                    pos += 1
+                    continue
+                break
+            if tokens[pos].kind != ")":
+                raise SyntaxError(f"unexpected {tokens[pos]!r} in group")
+            pos += 1
+            suffix = None
+            if pos < len(tokens) and tokens[pos].kind in ("?", "*", "+"):
+                suffix = tokens[pos].kind
+                pos += 1
+            seq.append(("group", Group(group_alts, suffix)))
+        else:
+            where = "in group" if in_group else "in rule body"
+            raise SyntaxError(f"unexpected {tok!r} {where}")
+    return seq, pos
+
+
 def parse(tokens):
     """Parse the token stream into a list of Rule objects."""
     pos = 0
@@ -189,51 +231,7 @@ def parse(tokens):
         expect(":")
         alternatives = []
         while True:
-            seq = []
-            while peek() is not None and peek().kind not in ("|", ";"):
-                tok = peek()
-                if tok.kind == "lit":
-                    seq.append(("lit", tok.value))
-                    pos += 1
-                elif tok.kind == "set":
-                    seq.append(("set", tok.value))
-                    pos += 1
-                elif tok.kind == "ident":
-                    seq.append(("ref", tok.value))
-                    pos += 1
-                elif tok.kind == "(":
-                    pos += 1
-                    group_alts = []
-                    while True:
-                        gseq = []
-                        while peek() is not None and peek().kind not in ("|", ")"):
-                            gtok = peek()
-                            if gtok.kind == "lit":
-                                gseq.append(("lit", gtok.value))
-                                pos += 1
-                            elif gtok.kind == "set":
-                                gseq.append(("set", gtok.value))
-                                pos += 1
-                            elif gtok.kind == "ident":
-                                gseq.append(("ref", gtok.value))
-                                pos += 1
-                            elif gtok.kind == "(":
-                                raise SyntaxError("nested groups are not supported")
-                            else:
-                                raise SyntaxError(f"unexpected {gtok!r} in group")
-                        group_alts.append(gseq)
-                        if peek().kind == "|":
-                            pos += 1
-                            continue
-                        break
-                    expect(")")
-                    suffix = None
-                    if peek() is not None and peek().kind in ("?", "*", "+"):
-                        suffix = peek().kind
-                        pos += 1
-                    seq.append(("group", Group(group_alts, suffix)))
-                else:
-                    raise SyntaxError(f"unexpected {tok!r} in rule body")
+            seq, pos = parse_sequence(tokens, pos, ("|", ";"), in_group=False)
             alternatives.append(seq)
             if peek().kind == "|":
                 pos += 1

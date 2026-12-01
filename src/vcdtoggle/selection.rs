@@ -3,7 +3,7 @@
 //! `_` are always dropped, plus anything in the exclusion file.
 
 use super::excludes::Excluded;
-use wellen::{Hierarchy, ScopeRef, SignalRef, Var};
+use wellen::{Hierarchy, ScopeRef, SignalRef, Var, VarRef};
 
 /// Resolves the dotted scope path (e.g. `TOP.dut`) to a scope; error if absent.
 pub fn lookup_target(hierarchy: &Hierarchy, target_scope: &str) -> Result<ScopeRef, String> {
@@ -13,25 +13,58 @@ pub fn lookup_target(hierarchy: &Hierarchy, target_scope: &str) -> Result<ScopeR
         .ok_or_else(|| format!("Scope {target_scope} not found in hierarchy"))
 }
 
-/// Signal references of all kept variables below the target scope, deduplicated
-/// (aliased variables share one signal).
-pub fn unique_signal_refs(
-    hierarchy: &Hierarchy,
-    target_scope: ScopeRef,
-    excluded: &Excluded,
-) -> Vec<SignalRef> {
-    let mut refs: std::collections::HashSet<SignalRef> = std::collections::HashSet::new();
-    for var_ref in hierarchy[target_scope].all_vars(hierarchy) {
-        let var = &hierarchy[var_ref];
-        if keep_signal(hierarchy, var, excluded) {
-            refs.insert(var.signal_ref());
+/// The counted-variable selection for one target scope: the name/exclusion
+/// predicate plus the clock exclusion, shared by the deduplicated signal list
+/// (trace map slots), the fallback bit masks, and the per-variable aggregation.
+/// Aliases share one signal and count once in the trace map, but each kept
+/// variable contributes to the aggregate metrics.
+pub struct SignalSelection<'a> {
+    scope: ScopeRef,
+    excluded: &'a Excluded,
+    clock: Option<SignalRef>,
+}
+
+impl<'a> SignalSelection<'a> {
+    pub fn new(scope: ScopeRef, excluded: &'a Excluded, clock: Option<SignalRef>) -> Self {
+        Self {
+            scope,
+            excluded,
+            clock,
         }
     }
-    // id order is declaration order: keeps related signals adjacent in memory
-    let mut refs: Vec<SignalRef> = refs.into_iter().collect();
-    refs.sort_unstable();
-    refs
+
+    /// Whether a variable contributes to the counted metrics.
+    pub fn is_counted(&self, hierarchy: &Hierarchy, var: &Var) -> bool {
+        keep_signal(hierarchy, var, self.excluded) && Some(var.signal_ref()) != self.clock
+    }
+
+    /// Kept variables below the target scope, aliases included (per-variable).
+    pub fn kept_vars<'h>(
+        &'h self,
+        hierarchy: &'h Hierarchy,
+    ) -> impl Iterator<Item = VarRef> + 'h
+    where
+        'a: 'h,
+    {
+        hierarchy[self.scope]
+            .all_vars(hierarchy)
+            .filter(move |&var_ref| self.is_counted(hierarchy, &hierarchy[var_ref]))
+    }
+
+    /// Signal references of all kept variables below the target scope,
+    /// deduplicated (aliased variables share one signal).
+    pub fn unique_signal_refs(&self, hierarchy: &Hierarchy) -> Vec<SignalRef> {
+        let mut refs: std::collections::HashSet<SignalRef> = std::collections::HashSet::new();
+        for var_ref in self.kept_vars(hierarchy) {
+            refs.insert(hierarchy[var_ref].signal_ref());
+        }
+        // id order is declaration order: keeps related signals adjacent in memory
+        let mut refs: Vec<SignalRef> = refs.into_iter().collect();
+        refs.sort_unstable();
+        refs
+    }
 }
+
 
 /// Finds the 1-bit clock variable below the target scope, for counting simulated
 /// cycles as rising clock edges: first a variable named exactly `clock`, else

@@ -31,6 +31,8 @@ mod scope;
 mod simulation;
 mod snippet;
 mod supervisor;
+#[cfg(test)]
+mod test_fixtures;
 mod vcdtoggle;
 
 use clap::Parser;

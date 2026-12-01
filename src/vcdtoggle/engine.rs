@@ -6,13 +6,13 @@
 
 use super::excludes::Excluded;
 use super::fastvcd;
-use super::selection::{keep_signal, lookup_clock, lookup_target, unique_signal_refs};
+use super::selection::{lookup_clock, lookup_target, SignalSelection};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 use wellen::stream::{read_from_file as stream_read, Filter, StreamingWaveform};
 use wellen::{
-    BitVecRef, Hierarchy, LoadOptions, ScopeRef, SignalRef, SignalValue, SignalValueRef, Time,
+    BitVecRef, Hierarchy, LoadOptions, SignalRef, SignalValue, SignalValueRef, Time,
     Timescale,
 };
 
@@ -74,10 +74,8 @@ pub fn run(cfg: &EngineConfig) -> Result<ToggleMetrics, String> {
     // signals even when an alias variable with a non-clock name shares its
     // signal, so the fast scanner can always give it a dedicated extra slot.
     let clock = lookup_clock(waveform.hierarchy(), target_scope);
-    let mut signal_refs = unique_signal_refs(waveform.hierarchy(), target_scope, cfg.excluded);
-    if let Some(clock) = clock {
-        signal_refs.retain(|&s| s != clock);
-    }
+    let selection = SignalSelection::new(target_scope, cfg.excluded, clock);
+    let signal_refs = selection.unique_signal_refs(waveform.hierarchy());
     let num_slots = num_slots(&signal_refs);
 
     let fast = if cfg.is_vcd {
@@ -108,12 +106,7 @@ pub fn run(cfg: &EngineConfig) -> Result<ToggleMetrics, String> {
             )
         }
         None => {
-            let mut masks = BitMasks::new(
-                waveform.hierarchy(),
-                target_scope,
-                cfg.excluded,
-                num_slots,
-            );
+            let mut masks = BitMasks::new(waveform.hierarchy(), &selection, num_slots);
             let streamed = count_toggles_stream(&mut waveform, &signal_refs, clock, &mut masks)?;
             toggles = streamed.toggles;
             // The stream included the clock, whose slot may sit beyond the
@@ -130,14 +123,8 @@ pub fn run(cfg: &EngineConfig) -> Result<ToggleMetrics, String> {
         }
     };
 
-    let (total_toggles, toggled_bits, total_bits) = aggregate(
-        waveform.hierarchy(),
-        target_scope,
-        cfg.excluded,
-        clock,
-        &toggles,
-        &toggled_bits,
-    );
+    let (total_toggles, toggled_bits, total_bits) =
+        aggregate(waveform.hierarchy(), &selection, &toggles, &toggled_bits);
     Ok(ToggleMetrics {
         total_toggles,
         toggled_bits,
@@ -248,16 +235,11 @@ struct BitMasks {
 impl BitMasks {
     /// One mask per kept signal; the width comes from the kept variables
     /// below the scope (aliases share a signal and hence a mask).
-    fn new(
-        hierarchy: &Hierarchy,
-        target_scope: ScopeRef,
-        excluded: &Excluded,
-        num_signals: usize,
-    ) -> Self {
+    fn new(hierarchy: &Hierarchy, selection: &SignalSelection, num_signals: usize) -> Self {
         let mut widths = vec![0u32; num_signals];
-        for var_ref in hierarchy[target_scope].all_vars(hierarchy) {
+        for var_ref in selection.kept_vars(hierarchy) {
             let var = &hierarchy[var_ref];
-            if !keep_signal(hierarchy, var, excluded) || !var.is_bit_vector(hierarchy) {
+            if !var.is_bit_vector(hierarchy) {
                 continue;
             }
             let idx = var.signal_ref().index();
@@ -329,24 +311,19 @@ impl BitMasks {
 
 /// Aggregates per-signal counts over the kept variables below the scope.
 /// Aliased variables each contribute (their bits and toggles), matching the
-/// per-variable semantics of the metrics. The clock signal is skipped even if
-/// an alias variable made it pass the name filter.
+/// per-variable semantics of the metrics. The clock signal is excluded by the
+/// selection even if an alias variable made it pass the name filter.
 fn aggregate(
     hierarchy: &Hierarchy,
-    target_scope: ScopeRef,
-    excluded: &Excluded,
-    clock: Option<SignalRef>,
+    selection: &SignalSelection,
     toggles: &[u64],
     toggled_bits_per_signal: &[u32],
 ) -> (u64, u64, u64) {
     let mut total_toggles = 0u64;
     let mut toggled_bits = 0u64;
     let mut total_bits = 0u64;
-    for var_ref in hierarchy[target_scope].all_vars(hierarchy) {
+    for var_ref in selection.kept_vars(hierarchy) {
         let var = &hierarchy[var_ref];
-        if !keep_signal(hierarchy, var, excluded) || Some(var.signal_ref()) == clock {
-            continue;
-        }
         let idx = var.signal_ref().index();
         total_toggles += toggles[idx];
         if var.is_bit_vector(hierarchy) {

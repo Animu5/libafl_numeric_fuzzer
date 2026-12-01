@@ -330,29 +330,29 @@ impl Args {
                     .simulator_timeout_ms
                     .or(file.simulator_timeout_ms)
                     .unwrap_or(600_000);
-                if simulator_timeout_ms == 0 {
-                    return Err("Simulator timeout must be nonzero".into());
-                }
                 let target_clock_hz = self
                     .target_clock_hz
                     .or(file.target_clock_hz)
                     .unwrap_or(50_000_000);
-                if target_clock_hz == 0 {
-                    return Err("Target clock frequency must be nonzero".into());
-                }
-                if exec_timeout_ms <= simulator_timeout_ms {
-                    return Err("--exec-timeout-ms must exceed the simulator timeout, plus build time".into());
-                }
                 let simulator_args = self
                     .simulator_arg
                     .or(file.simulator_arg)
                     .unwrap_or_default();
-                if !simulator_args.iter().any(|a| a.contains("{elf}"))
-                    || !simulator_args.iter().any(|a| a.contains("{vcd}"))
-                {
-                    return Err(
-                        "Simulator arguments must include {elf} and {vcd} placeholders".into(),
-                    );
+                let target_scope = require_text(
+                    "target-scope",
+                    self.target_scope.or(file.target_scope),
+                )?;
+                crate::simulation::validate_simulation_settings(
+                    &target_scope,
+                    std::time::Duration::from_millis(simulator_timeout_ms),
+                    target_clock_hz,
+                    &simulator_args
+                        .iter()
+                        .map(std::ffi::OsString::from)
+                        .collect::<Vec<_>>(),
+                )?;
+                if exec_timeout_ms <= simulator_timeout_ms {
+                    return Err("--exec-timeout-ms must exceed the simulator timeout, plus build time".into());
                 }
                 BackendConfig::Simulation {
                     simulator_path: require(
@@ -364,10 +364,7 @@ impl Args {
                         .or(file.simulator_working_dir)
                         .unwrap_or_else(|| ".".into()),
                     simulator_args,
-                    target_scope: require_text(
-                        "target-scope",
-                        self.target_scope.or(file.target_scope),
-                    )?,
+                    target_scope,
                     exclude_signal_file: self.exclude_signal_file.or(file.exclude_signal_file),
                     vcd_dir: self.vcd_dir.or(file.vcd_dir),
                     simulator_timeout_ms,

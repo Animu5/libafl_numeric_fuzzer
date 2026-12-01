@@ -86,8 +86,8 @@ impl Harness {
                     Metric::ToggleActivity => tracing::info!(
                         "Current toggle activity: {} changes/s; coverage: {}; map coverage: {} ({} slots).",
                         result.score(),
-                        crate::evaluation::format_percentage(result.toggle_coverage().unwrap_or(0.0)),
-                        crate::evaluation::format_percentage(result.map_coverage().unwrap_or(0.0)),
+                        crate::evaluation::format_optional_percentage(result.toggle_coverage()),
+                        crate::evaluation::format_optional_percentage(result.map_coverage()),
                         result.trace_map().map_or(0, <[u8]>::len)
                     ),
                 }

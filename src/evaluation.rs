@@ -19,7 +19,8 @@ pub enum Metric {
     /// Running-minus-idle power, in watts.
     #[cfg_attr(not(feature = "hardware"), allow(dead_code))]
     PowerDelta,
-    /// Signal-level toggles per simulated second.
+    /// Signal-level toggles per simulated cycle (rising clock edge), scaled by
+    /// the target clock frequency: changes per wall-clock second on the real chip.
     ToggleActivity,
 }
 
@@ -42,6 +43,12 @@ pub fn format_percentage(fraction: f64) -> String {
     format!("{:.2}%", fraction * 100.0)
 }
 
+/// Formats an optional simulation percentage for logs and records; `None`
+/// (hardware backend, which has no trace map) renders as `0.00%`.
+pub fn format_optional_percentage(fraction: Option<f64>) -> String {
+    format_percentage(fraction.unwrap_or(0.0))
+}
+
 impl Evaluation {
     /// A power-delta evaluation in watts (hardware backend); must be finite.
     #[cfg_attr(not(feature = "hardware"), allow(dead_code))]
@@ -60,9 +67,10 @@ impl Evaluation {
         })
     }
 
-    /// A simulation evaluation from the in-process VCD analysis: `activity` (changes
-    /// per simulated second) is the score, `coverage` the bit-level toggle coverage,
-    /// and `map` the trace map (primary feedback).
+    /// A simulation evaluation from the in-process VCD analysis: `activity` (toggles
+    /// per simulated cycle times the target clock frequency) is the score,
+    /// `coverage` the bit-level toggle coverage, and `map` the trace map (one of
+    /// the two primary feedback criteria on the simulation backend).
     pub fn toggle_metrics(
         activity: f64,
         coverage: f64,
@@ -117,6 +125,31 @@ impl Evaluation {
     /// (simulation only); `None` for the hardware backend.
     pub fn trace_map(&self) -> Option<&[u8]> {
         self.map.as_ref().map(|map| &***map)
+    }
+}
+
+/// Consecutive-failure counter with a fixed abort threshold, shared by the
+/// backends' distinct recovery state machines (they differ in recovery, not in
+/// counting).
+#[derive(Debug)]
+pub(crate) struct FailureCounter {
+    count: u32,
+    max: u32,
+}
+
+impl FailureCounter {
+    pub fn new(max: u32) -> Self {
+        Self { count: 0, max }
+    }
+
+    /// Records one failure; returns the count once the abort threshold is reached.
+    pub fn record(&mut self) -> Option<u32> {
+        self.count += 1;
+        (self.count >= self.max).then_some(self.count)
+    }
+
+    pub fn reset(&mut self) {
+        self.count = 0;
     }
 }
 

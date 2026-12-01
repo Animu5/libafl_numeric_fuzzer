@@ -1,7 +1,8 @@
 //! Simulation backend: runs the supplied simulator on each built ELF inside a
 //! supervised child process (see [`crate::supervisor`]), then analyzes the produced
 //! VCD in-process with the integrated [`crate::vcdtoggle`] engine. The evaluation
-//! carries the trace map (primary feedback) plus toggle activity and coverage.
+//! carries the trace map and bit-level toggle coverage (the two primary feedback
+//! criteria) plus the toggle-activity score.
 //!
 //! This module also owns the per-run VCD directory lifecycle: creation under
 //! `vcd_dir` (or the simulator working directory), sweeping leftovers of dead
@@ -124,12 +125,39 @@ pub struct SimulationConfig {
     pub target_clock_hz: u64,
 }
 
+/// Shared validation of the simulation settings that do not depend on the
+/// filesystem, usable both from the CLI (`String` arguments, millisecond
+/// timeouts) and from [`SimulationConfig`] (`OsString` arguments, `Duration`).
+/// Returns the same messages in both paths.
+pub fn validate_simulation_settings(
+    target_scope: &str,
+    simulator_timeout: Duration,
+    target_clock_hz: u64,
+    simulator_args: &[OsString],
+) -> Result<(), String> {
+    if target_scope.trim().is_empty() {
+        return Err("Target scope is empty".into());
+    }
+    if simulator_timeout.is_zero() {
+        return Err("Simulator timeout must be nonzero".into());
+    }
+    if target_clock_hz == 0 {
+        return Err("Target clock frequency must be nonzero".into());
+    }
+    if !simulator_args.iter().any(|a| contains(a, b"{elf}"))
+        || !simulator_args.iter().any(|a| contains(a, b"{vcd}"))
+    {
+        return Err("Simulator arguments must include both {elf} and {vcd} placeholders".into());
+    }
+    Ok(())
+}
+
 /// The simulation backend (see the module docs for the pipeline).
 pub struct SimulationBackend {
     config: SimulationConfig,
     excluded: Excluded,
-    candidate_failures: u32,
-    measurement_failures: u32,
+    candidate_failures: crate::evaluation::FailureCounter,
+    measurement_failures: crate::evaluation::FailureCounter,
 }
 
 impl SimulationBackend {
@@ -171,22 +199,13 @@ impl SimulationBackend {
                 path.display()
             )));
         }
-        if config.target_scope.trim().is_empty() {
-            return Err(EvaluationError::Fatal("Target scope is empty".into()));
-        }
-        if config.simulator_timeout.is_zero() {
-            return Err(EvaluationError::Fatal("Simulator timeout must be nonzero".into()));
-        }
-        if config.target_clock_hz == 0 {
-            return Err(EvaluationError::Fatal("Target clock frequency must be nonzero".into()));
-        }
-        if !config.simulator_args.iter().any(|a| contains(a, b"{elf}"))
-            || !config.simulator_args.iter().any(|a| contains(a, b"{vcd}"))
-        {
-            return Err(EvaluationError::Fatal(
-                "Simulator arguments must include both {elf} and {vcd} placeholders".into(),
-            ));
-        }
+        validate_simulation_settings(
+            &config.target_scope,
+            config.simulator_timeout,
+            config.target_clock_hz,
+            &config.simulator_args,
+        )
+        .map_err(EvaluationError::Fatal)?;
         let excluded = vcdtoggle::excludes::load(config.exclude_signal_file.as_deref())
             .map_err(|e| {
                 EvaluationError::Fatal(format!(
@@ -197,8 +216,8 @@ impl SimulationBackend {
         Ok(Self {
             config,
             excluded,
-            candidate_failures: 0,
-            measurement_failures: 0,
+            candidate_failures: crate::evaluation::FailureCounter::new(MAX_CANDIDATE_FAILURES),
+            measurement_failures: crate::evaluation::FailureCounter::new(MAX_MEASUREMENT_FAILURES),
         })
     }
 
@@ -210,19 +229,11 @@ impl SimulationBackend {
         elf: &Path,
         cancelled: &AtomicBool,
     ) -> Result<Evaluation, EvaluationError> {
-        let elf = std::fs::canonicalize(elf).map_err(|e| {
-            EvaluationError::Fatal(format!(
-                "Cannot resolve candidate ELF {}: {e}",
-                elf.display()
-            ))
-        })?;
-        let (work, vcd) = self.prepare_trace_dir()?;
+        let (elf, work, vcd) = self.prepare_run(elf)?;
         let result = self
             .run_simulator(&elf, &vcd, cancelled)
             .and_then(|()| self.analyze_vcd(&vcd));
-        work.close().map_err(|e| {
-            EvaluationError::Fatal(format!("Cannot clean up simulation artifacts: {e}"))
-        })?;
+        Self::cleanup_work(work)?;
         result
     }
 
@@ -252,6 +263,38 @@ impl SimulationBackend {
         Ok((work, run_dir.join("trace.vcd")))
     }
 
+    /// Shared per-run setup: resolve the candidate ELF and create the per-run
+    /// trace directory. Returns (elf, work, vcd).
+    fn prepare_run(
+        &self,
+        elf: &Path,
+    ) -> Result<(PathBuf, tempfile::TempDir, PathBuf), EvaluationError> {
+        let elf = std::fs::canonicalize(elf).map_err(|e| {
+            EvaluationError::Fatal(format!(
+                "Cannot resolve candidate ELF {}: {e}",
+                elf.display()
+            ))
+        })?;
+        let (work, vcd) = self.prepare_trace_dir()?;
+        Ok((elf, work, vcd))
+    }
+
+    /// The simulator arguments with `{elf}`/`{vcd}` expanded.
+    fn expanded_args(&self, elf: &Path, vcd: &Path) -> Vec<OsString> {
+        self.config
+            .simulator_args
+            .iter()
+            .map(|arg| expand(arg, elf, vcd))
+            .collect()
+    }
+
+    /// Removes the per-run trace directory; a cleanup failure is fatal.
+    fn cleanup_work(work: tempfile::TempDir) -> Result<(), EvaluationError> {
+        work.close().map_err(|e| {
+            EvaluationError::Fatal(format!("Cannot clean up simulation artifacts: {e}"))
+        })
+    }
+
     /// Runs the simulator on `elf`, writing the trace to `vcd`, and classifies the outcome.
     #[cfg(test)]
     fn run_simulator(
@@ -260,12 +303,7 @@ impl SimulationBackend {
         vcd: &Path,
         cancelled: &AtomicBool,
     ) -> Result<(), EvaluationError> {
-        let args: Vec<OsString> = self
-            .config
-            .simulator_args
-            .iter()
-            .map(|arg| expand(arg, elf, vcd))
-            .collect();
+        let args: Vec<OsString> = self.expanded_args(elf, vcd);
         tracing::debug!(
             "Running simulator {:?} with args {:?} in {:?} (elf={}, vcd={})",
             self.config.simulator,
@@ -322,8 +360,8 @@ impl SimulationBackend {
             metrics.activity(),
             evaluation.score(),
             self.config.target_clock_hz,
-            crate::evaluation::format_percentage(evaluation.toggle_coverage().unwrap_or(0.0)),
-            crate::evaluation::format_percentage(evaluation.map_coverage().unwrap_or(0.0)),
+            crate::evaluation::format_optional_percentage(evaluation.toggle_coverage()),
+            crate::evaluation::format_optional_percentage(evaluation.map_coverage()),
             evaluation.trace_map().map_or(0, <[u8]>::len)
         );
         Ok(evaluation)
@@ -335,19 +373,8 @@ impl SimulationBackend {
     #[cfg(not(test))]
     fn run(&self, elf: &Path) -> Result<Evaluation, EvaluationError> {
         use std::os::unix::process::CommandExt;
-        let elf = std::fs::canonicalize(elf).map_err(|e| {
-            EvaluationError::Fatal(format!(
-                "Cannot resolve candidate ELF {}: {e}",
-                elf.display()
-            ))
-        })?;
-        let (work, vcd) = self.prepare_trace_dir()?;
-        let args: Vec<OsString> = self
-            .config
-            .simulator_args
-            .iter()
-            .map(|arg| expand(arg, &elf, &vcd))
-            .collect();
+        let (elf, work, vcd) = self.prepare_run(elf)?;
+        let args: Vec<OsString> = self.expanded_args(&elf, &vcd);
         let executable = std::env::current_exe().map_err(|e| {
             EvaluationError::Fatal(format!("Cannot locate supervisor executable: {e}"))
         })?;
@@ -397,9 +424,7 @@ impl SimulationBackend {
                 output.status
             ))),
         };
-        work.close().map_err(|e| {
-            EvaluationError::Fatal(format!("Cannot clean up simulation artifacts: {e}"))
-        })?;
+        Self::cleanup_work(work)?;
         result
     }
 
@@ -413,27 +438,23 @@ impl EvaluationBackend for SimulationBackend {
     fn evaluate(&mut self, elf: &Path) -> Result<Evaluation, EvaluationError> {
         match self.run(elf) {
             Ok(result) => {
-                self.candidate_failures = 0;
-                self.measurement_failures = 0;
+                self.candidate_failures.reset();
+                self.measurement_failures.reset();
                 Ok(result)
             }
             Err(EvaluationError::Candidate(message)) => {
-                self.candidate_failures += 1;
-                if self.candidate_failures >= MAX_CANDIDATE_FAILURES {
+                if let Some(count) = self.candidate_failures.record() {
                     Err(EvaluationError::Fatal(format!(
-                        "{} consecutive simulation failures, last: {message}",
-                        self.candidate_failures
+                        "{count} consecutive simulation failures, last: {message}"
                     )))
                 } else {
                     Err(EvaluationError::Candidate(message))
                 }
             }
             Err(EvaluationError::Measurement(message)) => {
-                self.measurement_failures += 1;
-                if self.measurement_failures >= MAX_MEASUREMENT_FAILURES {
+                if let Some(count) = self.measurement_failures.record() {
                     Err(EvaluationError::Fatal(format!(
-                        "{} consecutive measurement failures, last: {message}",
-                        self.measurement_failures
+                        "{count} consecutive measurement failures, last: {message}"
                     )))
                 } else {
                     Err(EvaluationError::Measurement(message))
@@ -489,43 +510,7 @@ mod tests {
 
     static FIXTURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// Minimal but real VCD: signal `value` toggles twice (0→1→0), the 4-bit vector
-    /// `nibble` changes once from b0000 to b0101 (2 of its 4 bits), and the 1-bit
-    /// `clock` rises twice (#10, #20) and falls at #15 and #25, so 2 cycles were
-    /// simulated. `topgate` is an alias of the same clock signal (same VCD id):
-    /// its name passes the keep filter, so it exercises that the clock signal is
-    /// never counted even when aliased. The last timestamp is #25 while the last
-    /// counted change is at #20. With a 1ns timescale: activity = 3 toggles / 25ns = 1.2e8 toggles/s,
-    /// activity per cycle = 3/2 = 1.5, and the score at the default 50 MHz target
-    /// clock = 1.5 * 50e6 = 7.5e7 changes/s. Bit-level coverage counts all 5 bits
-    /// (`value` is a 1-bit vector), of which 3 changed: 0.6.
-    const FIXTURE_VCD: &str = "\
-$timescale 1ns $end
-$scope module TOP $end
-$scope module dut $end
-$var wire 1 ! value $end
-$var wire 4 \" nibble $end
-$var wire 1 & clock $end
-$var wire 1 & topgate $end
-$upscope $end
-$upscope $end
-$enddefinitions $end
-#0
-0!
-b0000 \"
-0&
-#10
-1!
-b0101 \"
-1&
-#15
-0&
-#20
-0!
-1&
-#25
-0&
-";
+    const FIXTURE_VCD: &str = crate::test_fixtures::CLOCK_ALIAS_VCD;
 
     /// Score = activity per cycle (3 toggles / 2 cycles = 1.5) * 50 MHz.
     const FIXTURE_ACTIVITY: f64 = 75_000_000.0;
