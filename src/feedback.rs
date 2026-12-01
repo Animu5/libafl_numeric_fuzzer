@@ -1,9 +1,11 @@
 //! The LibAFL feedback that decides which inputs are interesting.
 //!
-//! Primary feedback is the trace map carried by [`Evaluation`]: a run is
-//! interesting when it raises any map entry above the history. The scalar score
-//! (toggle activity, or the power delta on hardware) is the secondary metric used
-//! for `best.S` and the shared global-best record. See [`NumericFeedback`].
+//! For the simulation backend there are two primary metrics: the trace map
+//! carried by [`Evaluation`] (a run is interesting when it raises any map entry
+//! above the history) and the bit-level toggle coverage (a run is interesting
+//! when it exceeds the best coverage seen so far). The scalar score (toggle
+//! activity, or the power delta on hardware) is the secondary metric used for
+//! `best.S` and the shared global-best record. See [`NumericFeedback`].
 
 use crate::evaluation::{Evaluation, Metric};
 use libafl::{
@@ -38,17 +40,22 @@ pub struct Shared {
 /// Scores each run by the evaluation that the harness stores in `shared`.
 /// A fatal harness error stored there aborts the fuzz loop.
 ///
-/// Primary feedback is the trace map of the evaluation (one saturating toggle
-/// count per traced signal): a run is interesting if it raises any map entry
-/// above the history. The scalar score (toggle activity or power delta) is the
-/// secondary metric used for best tracking. Input exchange between parallel
-/// workers is handled by the LLMP event manager; the feedback only persists the
-/// global best to `parallel-exchange/global-best.txt` in parallel mode.
-/// Assembly for new best inputs is saved next to the input and as `best.S`.
+/// For the simulation backend a run is interesting if it raises any trace-map
+/// entry above the history (one saturating toggle count per traced signal) OR
+/// exceeds the best bit-level toggle coverage seen so far — the trace map and
+/// the coverage are the two primary metrics. The scalar score (toggle activity
+/// or power delta) is the secondary metric used for best tracking. Input
+/// exchange between parallel workers is handled by the LLMP event manager; the
+/// feedback only persists the global best to `parallel-exchange/global-best.txt`
+/// in parallel mode. Assembly for new best inputs is saved next to the input
+/// and as `best.S`; coverage-record inputs are saved as `<NNNN>_coverage_<cov>`.
 #[derive(Clone, Debug)]
 pub struct NumericFeedback {
     /// Highest score seen so far (secondary metric).
     best: f64,
+    /// Highest bit-level toggle coverage seen so far (primary metric on the
+    /// simulation backend).
+    best_coverage: f64,
     /// Trace map history: per-slot maximum seen so far.
     history: Vec<u8>,
     /// Scores of different metrics must never be compared.
@@ -56,6 +63,8 @@ pub struct NumericFeedback {
     /// Result of the last `is_interesting` call.
     last: bool,
     last_best: bool,
+    /// Whether the last run set a new coverage record (simulation backend).
+    last_coverage_best: bool,
     /// Number of testcases saved, used in the filename.
     count: u64,
     /// Evaluation of the last run, recorded in the testcase filename.
@@ -76,10 +85,12 @@ impl NumericFeedback {
     pub fn new(shared: Rc<Shared>, solutions_dir: PathBuf) -> Self {
         Self {
             best: f64::MIN,
+            best_coverage: f64::MIN,
             history: Vec::new(),
             metric: None,
             last: false,
             last_best: false,
+            last_coverage_best: false,
             count: 0,
             last_evaluation: None,
             last_assembly: None,
@@ -106,10 +117,11 @@ impl Named for NumericFeedback {
 impl<S> StateInitializer<S> for NumericFeedback {}
 
 impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
-    /// Interesting if the trace map raises any entry above the history (primary
-    /// feedback). Without a trace map (hardware backend) a new maximum score is
-    /// interesting instead. The score is tracked separately as the secondary
-    /// metric for best persistence.
+    /// Interesting if the trace map raises any entry above the history or the
+    /// bit-level toggle coverage sets a new record (both primary on the
+    /// simulation backend). Without a trace map (hardware backend) a new maximum
+    /// score is interesting instead. The score is tracked separately as the
+    /// secondary metric for best persistence.
     fn is_interesting(
         &mut self,
         _state: &mut S,
@@ -125,6 +137,7 @@ impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
         self.last_evaluation = self.shared.evaluation.borrow_mut().take();
         self.last_assembly = self.shared.assembly.borrow_mut().take();
         self.last_best = false;
+        self.last_coverage_best = false;
         let interesting = match &self.last_evaluation {
             Some(evaluation) => {
                 if self
@@ -154,6 +167,21 @@ impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
                     }
                     None => false,
                 };
+
+                // Second primary metric on the simulation backend: a new
+                // bit-level coverage record makes the run interesting even
+                // without new trace-map entries.
+                if let Some(coverage) = evaluation.toggle_coverage()
+                    && coverage > self.best_coverage
+                {
+                    self.best_coverage = coverage;
+                    self.last_coverage_best = true;
+                    tracing::info!(
+                        "New best toggle coverage: {} (activity {} changes/s)",
+                        crate::evaluation::format_percentage(coverage),
+                        evaluation.score()
+                    );
+                }
 
                 // Secondary metric: track the best score for persistence.
                 if evaluation.score() > self.best {
@@ -187,11 +215,11 @@ impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
                             tracing::info!(
                                 "New best toggle activity: {} changes/s (coverage {}, map {})",
                                 self.best,
-                                crate::evaluation::format_percentage(
-                                    evaluation.toggle_coverage().unwrap_or(0.0)
+                                crate::evaluation::format_optional_percentage(
+                                    evaluation.toggle_coverage()
                                 ),
-                                crate::evaluation::format_percentage(
-                                    evaluation.map_coverage().unwrap_or(0.0)
+                                crate::evaluation::format_optional_percentage(
+                                    evaluation.map_coverage()
                                 )
                             )
                         }
@@ -199,7 +227,7 @@ impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
                 }
 
                 if evaluation.trace_map().is_some() {
-                    novel
+                    novel || self.last_coverage_best
                 } else {
                     self.last_best
                 }
@@ -222,20 +250,26 @@ impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
         _observers: &OT,
         testcase: &mut Testcase<I>,
     ) -> Result<(), Error> {
-        if self.last_best {
-            if let Some(evaluation) = &self.last_evaluation {
-                self.count += 1;
+        let label = self.last_evaluation.as_ref().and_then(|evaluation| {
+            if self.last_best {
                 let label = match evaluation.metric() {
                     Metric::PowerDelta => "delta",
                     Metric::ToggleActivity => "toggle_activity",
                 };
-                let filename = format!("{:04}_{label}_{:.6}", self.count, evaluation.score());
-                *testcase.filename_mut() = Some(filename.clone());
+                Some(format!("{label}_{:.6}", evaluation.score()))
+            } else if self.last_coverage_best {
+                evaluation
+                    .toggle_coverage()
+                    .map(|coverage| format!("coverage_{coverage:.6}"))
+            } else {
+                None
             }
-        } else {
-            self.count += 1;
-            *testcase.filename_mut() = Some(format!("import-{:04}", self.count));
-        }
+        });
+        self.count += 1;
+        *testcase.filename_mut() = Some(match label {
+            Some(label) => format!("{:04}_{label}", self.count),
+            None => format!("import-{:04}", self.count),
+        });
         if let Some(assembly) = self.last_assembly.take() {
             let name = testcase
                 .filename()
@@ -285,14 +319,15 @@ mod tests {
         )
     }
 
-    /// Simulates one simulation-backend run with the given activity and trace map.
+    /// Simulates one simulation-backend run with the given activity, coverage and trace map.
     fn run_toggle(
         f: &mut NumericFeedback,
         activity: f64,
+        coverage: f64,
         map: &[u8],
     ) -> Result<bool, Error> {
         *f.shared.evaluation.borrow_mut() =
-            Some(Evaluation::toggle_metrics(activity, 0.5, map.to_vec()).unwrap());
+            Some(Evaluation::toggle_metrics(activity, coverage, map.to_vec()).unwrap());
         <NumericFeedback as Feedback<(), (), (), ()>>::is_interesting(
             f,
             &mut (),
@@ -396,7 +431,7 @@ mod tests {
         let (mut f, shared, dir) = feedback();
         // First run: new coverage (map entry 0 goes 0 -> 3), becomes best by activity.
         *shared.assembly.borrow_mut() = Some("nop".into());
-        assert!(run_toggle(&mut f, 42.0, &[3, 0]).unwrap());
+        assert!(run_toggle(&mut f, 42.0, 0.5, &[3, 0]).unwrap());
         assert!(f.last_best);
         assert_eq!(f.last_evaluation.as_ref().unwrap().score(), 42.0);
         assert_eq!(
@@ -404,15 +439,15 @@ mod tests {
             Some(0.5)
         );
         // Same map, higher activity: not interesting (no new coverage) but still the best.
-        assert!(!run_toggle(&mut f, 100.0, &[3, 0]).unwrap());
+        assert!(!run_toggle(&mut f, 100.0, 0.5, &[3, 0]).unwrap());
         assert!(f.last_best);
         // New coverage in slot 1, lower activity: interesting, but not the best.
-        assert!(run_toggle(&mut f, 10.0, &[3, 1]).unwrap());
+        assert!(run_toggle(&mut f, 10.0, 0.5, &[3, 1]).unwrap());
         assert!(!f.last_best);
         // Higher count in an already-seen slot is new coverage too.
-        assert!(run_toggle(&mut f, 10.0, &[4, 1]).unwrap());
+        assert!(run_toggle(&mut f, 10.0, 0.5, &[4, 1]).unwrap());
         // A shorter map only compares its own prefix.
-        assert!(!run_toggle(&mut f, 10.0, &[4]).unwrap());
+        assert!(!run_toggle(&mut f, 10.0, 0.5, &[4]).unwrap());
 
         let mut testcase = Testcase::new(BytesInput::new(vec![]));
         <NumericFeedback as Feedback<(), BytesInput, (), ()>>::append_metadata(
@@ -431,10 +466,59 @@ mod tests {
     }
 
     #[test]
+    fn coverage_record_is_a_second_primary_metric() {
+        let (mut f, shared, dir) = feedback();
+        *shared.assembly.borrow_mut() = Some("nop".into());
+        // First run: map-novel and a coverage record.
+        assert!(run_toggle(&mut f, 42.0, 0.5, &[3, 0]).unwrap());
+        assert!(f.last_coverage_best);
+        // Same map, same coverage, lower activity: not interesting.
+        assert!(!run_toggle(&mut f, 10.0, 0.5, &[3, 0]).unwrap());
+        assert!(!f.last_coverage_best);
+        // Same map, higher coverage: interesting via the coverage record even
+        // though no map entry rose and the activity is lower.
+        assert!(run_toggle(&mut f, 5.0, 0.7, &[3, 0]).unwrap());
+        assert!(f.last_coverage_best);
+        assert!(!f.last_best);
+        // Equal coverage is not a new record.
+        assert!(!run_toggle(&mut f, 5.0, 0.7, &[3, 0]).unwrap());
+
+        let mut testcase = Testcase::new(BytesInput::new(vec![]));
+        <NumericFeedback as Feedback<(), BytesInput, (), ()>>::append_metadata(
+            &mut f,
+            &mut (),
+            &mut (),
+            &(),
+            &mut testcase,
+        )
+        .unwrap();
+        // The last run was not a record: saved as an import.
+        assert_eq!(testcase.filename().as_deref(), Some("import-0001"));
+
+        // A coverage-record run is saved with a coverage label.
+        assert!(run_toggle(&mut f, 6.0, 0.8, &[3, 0]).unwrap());
+        assert!(f.last_coverage_best);
+        let mut testcase = Testcase::new(BytesInput::new(vec![]));
+        <NumericFeedback as Feedback<(), BytesInput, (), ()>>::append_metadata(
+            &mut f,
+            &mut (),
+            &mut (),
+            &(),
+            &mut testcase,
+        )
+        .unwrap();
+        assert_eq!(
+            testcase.filename().as_deref(),
+            Some("0002_coverage_0.800000")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn toggle_activity_scores_have_distinct_labels() {
         let (mut f, shared, dir) = feedback();
         *shared.assembly.borrow_mut() = Some("nop".into());
-        assert!(run_toggle(&mut f, 42.0, &[1]).unwrap());
+        assert!(run_toggle(&mut f, 42.0, 0.5, &[1]).unwrap());
         let mut testcase = Testcase::new(BytesInput::new(vec![]));
         <NumericFeedback as Feedback<(), BytesInput, (), ()>>::append_metadata(
             &mut f,
