@@ -11,33 +11,46 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// A small VCD with a single 1-bit signal toggling once at #10 (1ns timescale):
-/// activity 1e8 toggles/s, coverage 1.0.
+/// A small VCD with a clock rising twice (#10, #30 => 2 simulated cycles) and a
+/// single 1-bit data signal toggling once: per-cycle activity 1/2, score
+/// 0.5 * 50MHz = 25000000 at the default target clock, coverage 1.0.
 const LOW_VCD: &str = "\
 $timescale 1ns $end
 $scope module TOP $end
 $scope module dut $end
 $var wire 1 ! value $end
+$var wire 1 & clock $end
 $upscope $end
 $upscope $end
 $enddefinitions $end
 #0
 0!
+0&
 #10
 1!
+1&
+#20
+0&
+#30
+1&
+#40
+0&
 ";
 
-/// A VCD with ten toggles by #10: activity 1e9 toggles/s, clearly above LOW_VCD.
+/// Same clock (2 cycles) but ten data-signal toggles by #10: per-cycle activity
+/// 10/2 = 5, score 5 * 50MHz = 250000000 — strictly above LOW_VCD's 25000000.
 const HIGH_VCD: &str = "\
 $timescale 1ns $end
 $scope module TOP $end
 $scope module dut $end
 $var wire 1 ! value $end
+$var wire 1 & clock $end
 $upscope $end
 $upscope $end
 $enddefinitions $end
 #0
 0!
+0&
 #1
 1!
 #2
@@ -58,6 +71,13 @@ $enddefinitions $end
 1!
 #10
 0!
+1&
+#20
+0&
+#30
+1&
+#40
+0&
 ";
 
 fn base_args(root: &Path, template: &Path, workspace: &Path, solutions: &Path) -> Vec<std::ffi::OsString> {
@@ -177,6 +197,15 @@ esac"#,
         .find_map(|s| s.strip_prefix("input="))
         .unwrap();
     assert!(solutions.join("parallel-exchange").join(input).is_file());
+    // The global best is worker-0001's high trace with its exact score:
+    // 10 toggles / 2 clock cycles * 50MHz = 250000000, strictly above the
+    // low trace's 25000000, independent of which worker writes first.
+    let score = record
+        .lines()
+        .find_map(|s| s.strip_prefix("toggle_activity="))
+        .unwrap();
+    assert_eq!(score, "250000000", "global best record:\n{record}");
+    assert!(record.contains("worker=worker-0001\n"), "record:\n{record}");
 }
 
 #[test]

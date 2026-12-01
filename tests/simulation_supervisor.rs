@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::executable as script;
+use common::{executable as script, TRACE_VCD};
 use std::{
     fs,
     os::unix::process::CommandExt,
@@ -12,20 +12,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Minimal VCD with one 1-bit signal toggling at #10 (1ns timescale).
-const TRACE_VCD: &str = "\
-$timescale 1ns $end
-$scope module TOP $end
-$scope module dut $end
-$var wire 1 ! value $end
-$upscope $end
-$upscope $end
-$enddefinitions $end
-#0
-0!
-#10
-1!
-";
 
 /// Spawns the supervisor the way `SimulationBackend::run` does:
 /// `--internal-simulation-supervisor <elf> <simulator> <working_dir> <vcd> <secs> <nanos> <args...>`
@@ -81,11 +67,28 @@ fn parent_process_helper() {
     let elf = dir.join("program.elf");
     let vcd = dir.join("trace.vcd");
     let mut supervisor = spawn_supervisor(&dir, &elf, &dir.join("simulator"), &vcd, &["{elf}", "{vcd}"]);
-    drop(supervisor.stdout.take());
-    drop(supervisor.stderr.take());
+    // Keep the pipes open and drain them: closing the readers makes the
+    // supervisor's logging fail (EPIPE) and it exits before running the simulator.
+    let mut out = supervisor.stdout.take().unwrap();
+    let mut err = supervisor.stderr.take().unwrap();
+    let drain_out = thread::spawn(move || {
+        use std::io::Read;
+        let mut s = String::new();
+        let _ = out.read_to_string(&mut s);
+        s
+    });
+    let drain_err = thread::spawn(move || {
+        use std::io::Read;
+        let mut s = String::new();
+        let _ = err.read_to_string(&mut s);
+        s
+    });
     let _liveness = supervisor.stdin.take().unwrap();
     fs::write(dir.join("supervisor-pid"), supervisor.id().to_string()).unwrap();
-    supervisor.wait().unwrap();
+    let status = supervisor.wait().unwrap();
+    let out = drain_out.join().unwrap();
+    let err = drain_err.join().unwrap();
+    assert!(status.success(), "supervisor exited {status}; stdout: {out}; stderr: {err}");
 }
 
 #[test]
