@@ -338,10 +338,8 @@ impl Args {
                     .simulator_arg
                     .or(file.simulator_arg)
                     .unwrap_or_default();
-                let target_scope = require_text(
-                    "target-scope",
-                    self.target_scope.or(file.target_scope),
-                )?;
+                let target_scope =
+                    require_text("target-scope", self.target_scope.or(file.target_scope))?;
                 crate::simulation::validate_simulation_settings(
                     &target_scope,
                     std::time::Duration::from_millis(simulator_timeout_ms),
@@ -352,7 +350,10 @@ impl Args {
                         .collect::<Vec<_>>(),
                 )?;
                 if exec_timeout_ms <= simulator_timeout_ms {
-                    return Err("--exec-timeout-ms must exceed the simulator timeout, plus build time".into());
+                    return Err(
+                        "--exec-timeout-ms must exceed the simulator timeout, plus build time"
+                            .into(),
+                    );
                 }
                 BackendConfig::Simulation {
                     simulator_path: require(
@@ -642,7 +643,9 @@ mod tests {
         // File value is used when the CLI does not set it.
         let config = simulation().merge(file()).unwrap();
         match config.backend {
-            BackendConfig::Simulation { target_clock_hz, .. } => {
+            BackendConfig::Simulation {
+                target_clock_hz, ..
+            } => {
                 assert_eq!(target_clock_hz, 100_000_000);
             }
             _ => panic!("expected simulation"),
@@ -671,7 +674,9 @@ mod tests {
         .merge(file())
         .unwrap();
         match config.backend {
-            BackendConfig::Simulation { target_clock_hz, .. } => {
+            BackendConfig::Simulation {
+                target_clock_hz, ..
+            } => {
                 assert_eq!(target_clock_hz, 25_000_000);
             }
             _ => panic!("expected simulation"),
@@ -737,10 +742,11 @@ mod tests {
         assert!(args.merge(Args::default()).unwrap_err().contains("nonzero"));
         let mut args = simulation();
         args.exec_timeout_ms = Some(90_000);
-        assert!(args
-            .merge(Args::default())
-            .unwrap_err()
-            .contains("simulator timeout"));
+        assert!(
+            args.merge(Args::default())
+                .unwrap_err()
+                .contains("simulator timeout")
+        );
         let mut args = simulation();
         args.target_scope = Some(" ".into());
         assert!(
@@ -750,11 +756,7 @@ mod tests {
         );
         let mut args = simulation();
         args.target_clock_hz = Some(0);
-        assert!(
-            args.merge(Args::default())
-                .unwrap_err()
-                .contains("clock")
-        );
+        assert!(args.merge(Args::default()).unwrap_err().contains("clock"));
     }
 
     #[cfg(not(feature = "hardware"))]
@@ -814,22 +816,25 @@ mod tests {
 
         let mut args = simulation();
         args.grammar = Some("does/not/exist.json".into());
-        assert!(args
-            .merge(Args::default())
-            .unwrap_err()
-            .contains("--grammar"));
+        assert!(
+            args.merge(Args::default())
+                .unwrap_err()
+                .contains("--grammar")
+        );
         let mut args = simulation();
         args.grammar_depth = Some(0);
-        assert!(args
-            .merge(Args::default())
-            .unwrap_err()
-            .contains("grammar-depth"));
+        assert!(
+            args.merge(Args::default())
+                .unwrap_err()
+                .contains("grammar-depth")
+        );
         let mut args = simulation();
         args.grammar_seeds = Some(0);
-        assert!(args
-            .merge(Args::default())
-            .unwrap_err()
-            .contains("grammar-seeds"));
+        assert!(
+            args.merge(Args::default())
+                .unwrap_err()
+                .contains("grammar-seeds")
+        );
 
         // CLI overrides the config file.
         let file: Args = toml::from_str(

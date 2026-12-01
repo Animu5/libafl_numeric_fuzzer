@@ -104,7 +104,9 @@ impl<S: HasRand> Mutator<NautilusInput, S> for BodyMutator<'_> {
             let mut repl = Tree::from_rule_vec(Vec::new(), self.ctx);
             repl.generate_from_nt(rand, nterm, len, self.ctx);
             let mutation = tree.mutate_replace_from_tree(n, &repl, NodeId::from(0));
-            let mut tmp = Vec::with_capacity(mutation.prefix.len() + mutation.repl.len() + mutation.postfix.len());
+            let mut tmp = Vec::with_capacity(
+                mutation.prefix.len() + mutation.repl.len() + mutation.postfix.len(),
+            );
             tmp.extend_from_slice(mutation.prefix);
             tmp.extend_from_slice(mutation.repl);
             tmp.extend_from_slice(mutation.postfix);
@@ -114,11 +116,7 @@ impl<S: HasRand> Mutator<NautilusInput, S> for BodyMutator<'_> {
         Ok(MutationResult::Mutated)
     }
 
-    fn post_exec(
-        &mut self,
-        _state: &mut S,
-        _new_corpus_id: Option<CorpusId>,
-    ) -> Result<(), Error> {
+    fn post_exec(&mut self, _state: &mut S, _new_corpus_id: Option<CorpusId>) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -161,11 +159,7 @@ impl<S: HasRand> Mutator<NautilusInput, S> for RegenerateMutator<'_> {
         Ok(MutationResult::Mutated)
     }
 
-    fn post_exec(
-        &mut self,
-        _state: &mut S,
-        _new_corpus_id: Option<CorpusId>,
-    ) -> Result<(), Error> {
+    fn post_exec(&mut self, _state: &mut S, _new_corpus_id: Option<CorpusId>) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -224,10 +218,7 @@ where
                 "ChunksFeedback: testcase has no resident input; cannot collect splice chunks",
             ));
         };
-        let Some(meta) = state
-            .metadata_map_mut()
-            .get_mut::<NautilusChunksMetadata>()
-        else {
+        let Some(meta) = state.metadata_map_mut().get_mut::<NautilusChunksMetadata>() else {
             return Err(Error::illegal_state(
                 "ChunksFeedback: NautilusChunksMetadata not in the state; cannot collect splice chunks",
             ));
@@ -244,10 +235,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use libafl::{
-        generators::Generator,
-        state::NopState,
-    };
+    use libafl::{generators::Generator, state::NopState};
     use libafl_bolts::rands::StdRand;
 
     /// A tiny grammar: a fixed header, a recursive statement list (the "body",
@@ -291,7 +279,10 @@ mod tests {
         let mut input = generate_input(&ctx, &mut state);
         // Sanity: the generated program has the fixed header and footer.
         let text = unparse(&ctx, &input);
-        assert!(text.starts_with("hdr\n") && text.ends_with("ftr\n"), "{text}");
+        assert!(
+            text.starts_with("hdr\n") && text.ends_with("ftr\n"),
+            "{text}"
+        );
 
         let mut mutator = BodyMutator::with_body_nt(&ctx, "Body");
         // Mutate repeatedly; every result must keep header and footer intact
@@ -302,7 +293,10 @@ mod tests {
             let result = mutator.mutate(&mut state, &mut input).unwrap();
             if result == MutationResult::Mutated {
                 let after = unparse(&ctx, &input);
-                assert!(after.starts_with("hdr\n") && after.ends_with("ftr\n"), "{after}");
+                assert!(
+                    after.starts_with("hdr\n") && after.ends_with("ftr\n"),
+                    "{after}"
+                );
             }
         }
     }
@@ -346,7 +340,10 @@ mod tests {
         let mut fb = ChunksFeedback::new(&ctx);
         fb.append_metadata(&mut state, &mut (), &(), &mut testcase)
             .unwrap();
-        let meta = state.metadata_map().get::<NautilusChunksMetadata>().unwrap();
+        let meta = state
+            .metadata_map()
+            .get::<NautilusChunksMetadata>()
+            .unwrap();
         assert_eq!(meta.cks.trees(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -385,7 +382,8 @@ mod tests {
             .append_metadata(&mut bare_state, &mut (), &(), &mut testcase)
             .unwrap_err();
         assert!(
-            err.to_string().contains("NautilusChunksMetadata not in the state"),
+            err.to_string()
+                .contains("NautilusChunksMetadata not in the state"),
             "unexpected error: {err}"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -403,7 +401,10 @@ mod tests {
             if mutator.mutate(&mut state, &mut input).unwrap() == MutationResult::Mutated {
                 regenerated += 1;
                 let text = unparse(&ctx, &input);
-                assert!(text.starts_with("hdr\n") && text.ends_with("ftr\n"), "{text}");
+                assert!(
+                    text.starts_with("hdr\n") && text.ends_with("ftr\n"),
+                    "{text}"
+                );
             }
         }
         assert!(regenerated > 0, "never regenerated in 500 tries");

@@ -89,7 +89,9 @@ pub fn update_global_best(
     evaluation: &Evaluation,
 ) -> io::Result<()> {
     if evaluation.metric() != Metric::ToggleActivity {
-        return Err(io::Error::other("Global best only supports toggle activity"));
+        return Err(io::Error::other(
+            "Global best only supports toggle activity",
+        ));
     }
 
     let lock = OpenOptions::new()
@@ -314,12 +316,10 @@ mod tests {
             fs::read_dir(root.join("worker-0001")).unwrap().count(),
             worker1_files
         );
-        assert!(!fs::read_dir(root.join("worker-0000"))
-            .unwrap()
-            .any(|e| {
-                let name = e.unwrap().file_name().to_string_lossy().into_owned();
-                name.starts_with("input-") || name.starts_with("assembly-")
-            }));
+        assert!(!fs::read_dir(root.join("worker-0000")).unwrap().any(|e| {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            name.starts_with("input-") || name.starts_with("assembly-")
+        }));
 
         // A malformed record is an error, not silently overwritten.
         fs::write(root.join("global-best.txt"), "garbage\n").unwrap();

@@ -49,7 +49,9 @@ impl Harness {
         let fixed = match isagate::gate(&assembly) {
             Ok(fixed) => fixed,
             Err(e) => {
-                self.shared.isa_gate_rejections.set(self.shared.isa_gate_rejections.get() + 1);
+                self.shared
+                    .isa_gate_rejections
+                    .set(self.shared.isa_gate_rejections.get() + 1);
                 tracing::debug!(
                     "Skipping input of {} bytes: {e} (rejections so far: {})",
                     assembly.len(),
@@ -189,10 +191,7 @@ mod tests {
             grammar: grammar.clone(),
         };
         harness.run(&gen_input(&grammar, 1));
-        assert_eq!(
-            shared.evaluation.borrow().as_ref().unwrap().score(),
-            2.0
-        );
+        assert_eq!(shared.evaluation.borrow().as_ref().unwrap().score(), 2.0);
         assert!(shared.assembly.borrow().as_ref().unwrap().contains("mv"));
         // The persisted input bytes are the complete source: init.inc include
         // plus the gate-fixed assembly (with labels).

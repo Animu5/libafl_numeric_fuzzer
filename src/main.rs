@@ -39,7 +39,6 @@ use clap::Parser;
 use cli::{Args, BackendConfig, Config, MonitorKind};
 use evaluation::EvaluationBackend;
 use feedback::{NumericFeedback, Shared};
-use nautilus_mutators::{BodyMutator, ChunksFeedback, RegenerateMutator};
 #[cfg(feature = "hardware")]
 use hardware::HardwareBackend;
 use harness::Harness;
@@ -76,6 +75,7 @@ use libafl_bolts::{
 };
 #[cfg(feature = "hardware")]
 use measurement::{Measurement, ScopeMeasurement};
+use nautilus_mutators::{BodyMutator, ChunksFeedback, RegenerateMutator};
 
 #[cfg(feature = "hardware")]
 use openocd::OpenOcd;
@@ -124,7 +124,10 @@ pub(crate) fn set_log_tag(tag: impl Into<String>) {
 
 /// Returns the current process-role tag, or an empty string if none was set.
 fn log_tag() -> String {
-    LOG_TAG.read().map(|guard| guard.clone()).unwrap_or_default()
+    LOG_TAG
+        .read()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
 }
 
 /// Event formatter that inserts the process-role tag between the level and the
@@ -521,8 +524,7 @@ where
     );
 
     let shared = Rc::new(Shared::default());
-    let mut builder =
-        SnippetBuilder::new(config.assembly_environment, config.riscv_toolpath);
+    let mut builder = SnippetBuilder::new(config.assembly_environment, config.riscv_toolpath);
     if let Some(dir) = config.snippet_dir {
         builder = builder
             .with_archive(dir)
@@ -694,7 +696,9 @@ mod tests {
             .expect("bundled grammar must load at the default depth");
         let mut state = NopState::<NautilusInput>::new();
         let mut generator = NautilusGenerator::new(&ctx);
-        let input = generator.generate(&mut state).expect("generation must work");
+        let input = generator
+            .generate(&mut state)
+            .expect("generation must work");
         let mut bytes = Vec::new();
         input.unparse(&ctx, &mut bytes);
         let text = String::from_utf8(bytes).expect("grammar output must be UTF-8");
@@ -723,7 +727,9 @@ mod tests {
             let mut state = NopState::<NautilusInput>::new();
             *state.rand_mut() = StdRand::with_seed(seed as u64);
             let mut generator = NautilusGenerator::new(&ctx);
-            let input = generator.generate(&mut state).expect("generation must work");
+            let input = generator
+                .generate(&mut state)
+                .expect("generation must work");
             let mut bytes = Vec::new();
             input.unparse(&ctx, &mut bytes);
             let text = String::from_utf8(bytes).expect("grammar output must be UTF-8");

@@ -112,9 +112,7 @@ fn is_other_line(line: &str) -> bool {
     let mut fields = line.split_whitespace();
     match fields.next() {
         None => true,
-        Some(mnem) => {
-            mnem.ends_with(':') || mnem == "j" || mnem == "fld" || mnem.starts_with('.')
-        }
+        Some(mnem) => mnem.ends_with(':') || mnem == "j" || mnem == "fld" || mnem.starts_with('.'),
     }
 }
 
@@ -143,7 +141,7 @@ fn classify(line: &str) -> Result<Stmt, GateError> {
                 rs3: 0,
                 imm: 0,
                 line: line.to_string(),
-            })
+            });
         }
         Some(m) => m,
     };
@@ -452,7 +450,8 @@ mod tests {
     fn passthrough_statements_are_unchanged() {
         // Statement lines pass through unchanged; every statement gets a label.
         let input = "li x1,5\nadd x1,x1,x2\nmv x3,x1\nfadd.s f1,f2,f3\n";
-        let expected = ".Lbr0:\nli x1,5\n.Lbr1:\nadd x1,x1,x2\n.Lbr2:\nmv x3,x1\n.Lbr3:\nfadd.s f1,f2,f3\n";
+        let expected =
+            ".Lbr0:\nli x1,5\n.Lbr1:\nadd x1,x1,x2\n.Lbr2:\nmv x3,x1\n.Lbr3:\nfadd.s f1,f2,f3\n";
         assert_eq!(gate(input).unwrap(), expected);
     }
 
@@ -471,7 +470,10 @@ mod tests {
             out.contains(&format!("li x10,{MIDDLE_VALID_MEM}\n")),
             "missing li insertion: {out:?}"
         );
-        assert!(out.contains("lw x2,0(x10)\n"), "mem line not rewritten: {out:?}");
+        assert!(
+            out.contains("lw x2,0(x10)\n"),
+            "mem line not rewritten: {out:?}"
+        );
     }
 
     #[test]

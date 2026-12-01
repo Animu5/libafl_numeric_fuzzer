@@ -39,10 +39,7 @@ impl<'a> SignalSelection<'a> {
     }
 
     /// Kept variables below the target scope, aliases included (per-variable).
-    pub fn kept_vars<'h>(
-        &'h self,
-        hierarchy: &'h Hierarchy,
-    ) -> impl Iterator<Item = VarRef> + 'h
+    pub fn kept_vars<'h>(&'h self, hierarchy: &'h Hierarchy) -> impl Iterator<Item = VarRef> + 'h
     where
         'a: 'h,
     {
@@ -64,7 +61,6 @@ impl<'a> SignalSelection<'a> {
         refs
     }
 }
-
 
 /// Finds the 1-bit clock variable below the target scope, for counting simulated
 /// cycles as rising clock edges: first a variable named exactly `clock`, else

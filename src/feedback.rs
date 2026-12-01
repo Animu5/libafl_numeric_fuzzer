@@ -307,8 +307,7 @@ mod tests {
 
     /// Simulates one run in which the harness stored a power evaluation.
     fn run(f: &mut NumericFeedback, delta: Option<f64>) -> Result<bool, Error> {
-        *f.shared.evaluation.borrow_mut() =
-            delta.map(|v| Evaluation::power_delta(v).unwrap());
+        *f.shared.evaluation.borrow_mut() = delta.map(|v| Evaluation::power_delta(v).unwrap());
         <NumericFeedback as Feedback<(), (), (), ()>>::is_interesting(
             f,
             &mut (),

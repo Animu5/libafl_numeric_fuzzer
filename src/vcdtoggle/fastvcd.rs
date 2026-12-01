@@ -511,7 +511,9 @@ impl Scanner {
 /// Base-94 value of the identifier; the digits are 1-based, so it is never 0.
 #[inline(always)]
 fn id_key(id: &[u8]) -> u64 {
-    id.iter().rev().fold(0u64, |key, &b| key * 94 + u64::from(b - 32))
+    id.iter()
+        .rev()
+        .fold(0u64, |key, &b| key * 94 + u64::from(b - 32))
 }
 
 /// Reads the identifier starting at `pos` up to the end of the line.
@@ -625,10 +627,8 @@ fn find_space_or_newline(buf: &[u8]) -> Option<usize> {
             let newline = _mm256_set1_epi8(b'\n' as i8);
             while i + 32 <= buf.len() {
                 let x = _mm256_loadu_si256(buf.as_ptr().add(i) as *const __m256i);
-                let hit = _mm256_or_si256(
-                    _mm256_cmpeq_epi8(x, space),
-                    _mm256_cmpeq_epi8(x, newline),
-                );
+                let hit =
+                    _mm256_or_si256(_mm256_cmpeq_epi8(x, space), _mm256_cmpeq_epi8(x, newline));
                 let m = _mm256_movemask_epi8(hit) as u32;
                 if m != 0 {
                     return Some(i + m.trailing_zeros() as usize);

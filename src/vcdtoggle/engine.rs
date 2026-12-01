@@ -6,14 +6,13 @@
 
 use super::excludes::Excluded;
 use super::fastvcd;
-use super::selection::{lookup_clock, lookup_target, SignalSelection};
+use super::selection::{SignalSelection, lookup_clock, lookup_target};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
-use wellen::stream::{read_from_file as stream_read, Filter, StreamingWaveform};
+use wellen::stream::{Filter, StreamingWaveform, read_from_file as stream_read};
 use wellen::{
-    BitVecRef, Hierarchy, LoadOptions, SignalRef, SignalValue, SignalValueRef, Time,
-    Timescale,
+    BitVecRef, Hierarchy, LoadOptions, SignalRef, SignalValue, SignalValueRef, Time, Timescale,
 };
 
 /// Input for one [`run`]: the waveform file, the dotted target scope path, the
@@ -177,44 +176,48 @@ fn count_toggles_stream(
     let mut clock_prev: Option<u8> = None;
 
     waveform
-        .stream_changes(Filter::include_signals(&stream_refs), |time, signal, value| {
-            // Every streamed timestamp advances the trace end, even when only
-            // the (uncounted) clock changed at it.
-            if last_timestamp.is_none_or(|t| time > t) {
-                last_timestamp = Some(time);
-            }
-            if Some(signal) == clock {
-                if let SignalValueRef::BitVec(bv) = value
-                    && bv.width() == 1
-                {
-                    let code = u8::from(bv.get_bit(0));
-                    if clock_prev == Some(0) && code == 1 {
-                        clock_edges += 1;
-                    }
-                    clock_prev = Some(code);
+        .stream_changes(
+            Filter::include_signals(&stream_refs),
+            |time, signal, value| {
+                // Every streamed timestamp advances the trace end, even when only
+                // the (uncounted) clock changed at it.
+                if last_timestamp.is_none_or(|t| time > t) {
+                    last_timestamp = Some(time);
                 }
-                return Ok::<(), String>(());
-            }
-            let last = last_change_time.get_or_insert(0);
-            if time > *last {
-                *last = time;
-            }
-            let idx = signal.index();
-            if previous[idx].is_none() {
+                if Some(signal) == clock {
+                    if let SignalValueRef::BitVec(bv) = value
+                        && bv.width() == 1
+                    {
+                        let code = u8::from(bv.get_bit(0));
+                        if clock_prev == Some(0) && code == 1 {
+                            clock_edges += 1;
+                        }
+                        clock_prev = Some(code);
+                    }
+                    return Ok::<(), String>(());
+                }
+                let last = last_change_time.get_or_insert(0);
+                if time > *last {
+                    *last = time;
+                }
+                let idx = signal.index();
+                if previous[idx].is_none() {
+                    previous[idx] = Some(SignalValue::from(value));
+                    return Ok::<(), String>(());
+                }
+                let prev_value = SignalValueRef::from(previous[idx].as_ref().unwrap());
+                if prev_value == value {
+                    return Ok(());
+                }
+                toggles[idx] += 1;
+                if let (SignalValueRef::BitVec(p), SignalValueRef::BitVec(c)) = (prev_value, value)
+                {
+                    masks.mark_changed(idx, p, c);
+                }
                 previous[idx] = Some(SignalValue::from(value));
-                return Ok::<(), String>(());
-            }
-            let prev_value = SignalValueRef::from(previous[idx].as_ref().unwrap());
-            if prev_value == value {
-                return Ok(());
-            }
-            toggles[idx] += 1;
-            if let (SignalValueRef::BitVec(p), SignalValueRef::BitVec(c)) = (prev_value, value) {
-                masks.mark_changed(idx, p, c);
-            }
-            previous[idx] = Some(SignalValue::from(value));
-            Ok(())
-        })
+                Ok(())
+            },
+        )
         .map_err(|err| format!("Unable to stream value changes: {err:?}"))?;
 
     Ok(StreamOutcome {

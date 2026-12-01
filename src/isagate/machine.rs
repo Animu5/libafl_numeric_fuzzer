@@ -87,11 +87,7 @@ impl std::fmt::Display for MachineError {
 fn clamp_signed(imm: i64, bits: u32) -> i64 {
     let modulus = 1i64 << bits;
     let r = imm.rem_euclid(modulus);
-    if r >= modulus >> 1 {
-        r - modulus
-    } else {
-        r
-    }
+    if r >= modulus >> 1 { r - modulus } else { r }
 }
 
 /// Clamp an immediate to `raw % boundary`, mirroring `Decoder.Decode(boundary)`.
@@ -183,7 +179,12 @@ impl RiscV64Machine {
     // ------------------------------------------------------------------
 
     /// `mv xD,xS` (the only int2 instruction).
-    pub fn parse_int2(&mut self, mnemonic: &str, rd: usize, rs1: usize) -> Result<(), MachineError> {
+    pub fn parse_int2(
+        &mut self,
+        mnemonic: &str,
+        rd: usize,
+        rs1: usize,
+    ) -> Result<(), MachineError> {
         self.program_counter += 4;
         match mnemonic {
             "mv" => self.int_regset[rd] = self.int_regset[rs1],
@@ -194,7 +195,12 @@ impl RiscV64Machine {
     }
 
     /// `li`/`lui`/`auipc xD,imm`; returns the immediate to emit.
-    pub fn parse_int_imm2(&mut self, mnemonic: &str, rd: usize, imm: i64) -> Result<i64, MachineError> {
+    pub fn parse_int_imm2(
+        &mut self,
+        mnemonic: &str,
+        rd: usize,
+        imm: i64,
+    ) -> Result<i64, MachineError> {
         self.program_counter += 4;
         let emitted = match mnemonic {
             "li" => {
@@ -320,10 +326,7 @@ impl RiscV64Machine {
 
     /// Whether `mnemonic` is a branch instruction (`beq`/`bne`/`blt`/`bltu`/`bge`/`bgeu`).
     pub fn is_branch(mnemonic: &str) -> bool {
-        matches!(
-            mnemonic,
-            "beq" | "bne" | "blt" | "bltu" | "bge" | "bgeu"
-        )
+        matches!(mnemonic, "beq" | "bne" | "blt" | "bltu" | "bge" | "bgeu")
     }
 
     /// Immediate/shift/branch instructions (`addi xD,xS,imm`, `slli …`, `beq …`);
@@ -447,7 +450,12 @@ impl RiscV64Machine {
     }
 
     /// `fmv.x.w xD,fS` / `fcvt.*` / `fclass.*` — float to int.
-    pub fn parse_float2int(&mut self, mnemonic: &str, rd: usize, rs1: usize) -> Result<(), MachineError> {
+    pub fn parse_float2int(
+        &mut self,
+        mnemonic: &str,
+        rd: usize,
+        rs1: usize,
+    ) -> Result<(), MachineError> {
         self.program_counter += 4;
         let (op, suffixes) = Self::split_mnemonic(mnemonic);
         let f = self.float_regset[rs1];
@@ -458,7 +466,9 @@ impl RiscV64Machine {
                 match floatsize {
                     "w" => self.int_regset[rd] = (f as f32).to_bits() as i64,
                     "d" => self.int_regset[rd] = f.to_bits() as i64,
-                    other => return Err(MachineError(format!("wacky float operator size {other:?}"))),
+                    other => {
+                        return Err(MachineError(format!("wacky float operator size {other:?}")));
+                    }
                 }
             }
             "fcvt" => {
@@ -488,7 +498,11 @@ impl RiscV64Machine {
                         "d" => f as u64 as i64,
                         other => return Err(MachineError(format!("wacky float size {other:?}"))),
                     },
-                    other => return Err(MachineError(format!("wacky integer operator size {other:?}"))),
+                    other => {
+                        return Err(MachineError(format!(
+                            "wacky integer operator size {other:?}"
+                        )));
+                    }
                 };
                 self.int_regset[rd] = value;
             }
@@ -496,17 +510,28 @@ impl RiscV64Machine {
                 self.int_regset[rd] = match suffixes {
                     "s" => classify_float32(f as f32),
                     "d" => classify_float64(f),
-                    other => return Err(MachineError(format!("wacky float operator size {other:?}"))),
+                    other => {
+                        return Err(MachineError(format!("wacky float operator size {other:?}")));
+                    }
                 };
             }
-            other => return Err(MachineError(format!("unknown float2int mnemonic {other:?}"))),
+            other => {
+                return Err(MachineError(format!(
+                    "unknown float2int mnemonic {other:?}"
+                )));
+            }
         }
         self.reset_x0(rd);
         Ok(())
     }
 
     /// `fmv.w.x fD,xS` / `fcvt.*` — int to float.
-    pub fn parse_int2float(&mut self, mnemonic: &str, rd: usize, rs1: usize) -> Result<(), MachineError> {
+    pub fn parse_int2float(
+        &mut self,
+        mnemonic: &str,
+        rd: usize,
+        rs1: usize,
+    ) -> Result<(), MachineError> {
         self.program_counter += 4;
         let (op, suffixes) = Self::split_mnemonic(mnemonic);
         let a = self.int_regset[rs1];
@@ -517,7 +542,11 @@ impl RiscV64Machine {
                 match intsize {
                     "w" => self.float_regset[rd] = f64::from(f32::from_bits(a as u32)),
                     "d" => self.float_regset[rd] = f64::from_bits(a as u64),
-                    other => return Err(MachineError(format!("wacky integer operator size {other:?}"))),
+                    other => {
+                        return Err(MachineError(format!(
+                            "wacky integer operator size {other:?}"
+                        )));
+                    }
                 }
             }
             "fcvt" => {
@@ -545,11 +574,19 @@ impl RiscV64Machine {
                         "d" => a as u64 as f64,
                         other => return Err(MachineError(format!("wacky float size {other:?}"))),
                     },
-                    other => return Err(MachineError(format!("wacky integer operator size {other:?}"))),
+                    other => {
+                        return Err(MachineError(format!(
+                            "wacky integer operator size {other:?}"
+                        )));
+                    }
                 };
                 self.float_regset[rd] = value;
             }
-            other => return Err(MachineError(format!("unknown int2float mnemonic {other:?}"))),
+            other => {
+                return Err(MachineError(format!(
+                    "unknown int2float mnemonic {other:?}"
+                )));
+            }
         }
         Ok(())
     }
@@ -588,7 +625,12 @@ impl RiscV64Machine {
     }
 
     /// `fsqrt.*` / `fcvt.s.d` / `fcvt.d.s` — `fD,fS`.
-    pub fn parse_float2(&mut self, mnemonic: &str, rd: usize, rs1: usize) -> Result<(), MachineError> {
+    pub fn parse_float2(
+        &mut self,
+        mnemonic: &str,
+        rd: usize,
+        rs1: usize,
+    ) -> Result<(), MachineError> {
         self.program_counter += 4;
         let (op, opsize) = Self::split_mnemonic(mnemonic);
         let a = self.float_regset[rs1];
@@ -635,11 +677,14 @@ impl RiscV64Machine {
             "fmin" => self.float_regset[rd] = self.float_bin(opsize, a, b, f64::min)?,
             "fmax" => self.float_regset[rd] = self.float_bin(opsize, a, b, f64::max)?,
             "fsgnj" => self.float_regset[rd] = self.float_bin(opsize, a, b, f64::copysign)?,
-            "fsgnjn" => self.float_regset[rd] = self.float_bin(opsize, a, b, |x, y| f64::copysign(x, -y))?,
+            "fsgnjn" => {
+                self.float_regset[rd] = self.float_bin(opsize, a, b, |x, y| f64::copysign(x, -y))?
+            }
             "fsgnjx" => {
                 let sign_xor = a.is_sign_negative() != b.is_sign_negative();
                 let sign = if sign_xor { -1.0 } else { 1.0 };
-                self.float_regset[rd] = self.float_bin(opsize, a, b, |x, _| f64::copysign(x, sign))?
+                self.float_regset[rd] =
+                    self.float_bin(opsize, a, b, |x, _| f64::copysign(x, sign))?
             }
             other => return Err(MachineError(format!("unknown float3 mnemonic {other:?}"))),
         }
@@ -685,7 +730,9 @@ impl RiscV64Machine {
                     "fnmadd" => -(x * y) + z,
                     "fmsub" => x * y - z,
                     "fnmsub" => -(x * y) - z,
-                    other => return Err(MachineError(format!("unknown float4 mnemonic {other:?}"))),
+                    other => {
+                        return Err(MachineError(format!("unknown float4 mnemonic {other:?}")));
+                    }
                 })
             }
             "d" => match op {
@@ -716,9 +763,15 @@ impl RiscV64Machine {
         {
             return (0, true);
         } else if target_addr < LOWER_VALID_MEM {
-            return (offset.wrapping_add(LOWER_VALID_MEM.wrapping_sub(target_addr)), false);
+            return (
+                offset.wrapping_add(LOWER_VALID_MEM.wrapping_sub(target_addr)),
+                false,
+            );
         } else if target_addr > UPPER_VALID_MEM {
-            return (offset.wrapping_sub(target_addr.wrapping_sub(UPPER_VALID_MEM)), false);
+            return (
+                offset.wrapping_sub(target_addr.wrapping_sub(UPPER_VALID_MEM)),
+                false,
+            );
         }
         (offset, false)
     }
@@ -800,7 +853,11 @@ impl RiscV64Machine {
         let align = match mnemonic {
             "fld" | "fsd" => DOUBLE_ALIGN,
             "flw" | "fsw" => WORD_ALIGN,
-            other => return Err(MachineError(format!("unknown float mem mnemonic {other:?}"))),
+            other => {
+                return Err(MachineError(format!(
+                    "unknown float mem mnemonic {other:?}"
+                )));
+            }
         };
         let mut off = new_off;
         if target % align != 0 {
@@ -809,7 +866,9 @@ impl RiscV64Machine {
         }
         match mnemonic {
             "fld" => self.float_regset[rd] = f64::from_bits(self.read_mem(target, 8)),
-            "flw" => self.float_regset[rd] = f64::from(f32::from_bits(self.read_mem(target, 4) as u32)),
+            "flw" => {
+                self.float_regset[rd] = f64::from(f32::from_bits(self.read_mem(target, 4) as u32))
+            }
             "fsd" => self.write_mem(target, self.float_regset[rd].to_bits(), 8),
             "fsw" => self.write_mem(target, (self.float_regset[rd] as f32).to_bits() as u64, 4),
             _ => unreachable!("mnemonic checked above"),
@@ -836,11 +895,7 @@ fn mulh(a: i64, b: i64) -> i64 {
 /// unsigned high word via `bits.Mul64`, negated when `a` is negative.
 fn mulhsu(a: i64, b: i64) -> i64 {
     let hi = ((a as u64 as u128 * b as u64 as u128) >> 64) as u64 as i64;
-    if a < 0 {
-        hi.wrapping_mul(-1)
-    } else {
-        hi
-    }
+    if a < 0 { hi.wrapping_mul(-1) } else { hi }
 }
 
 /// fclass for float32, ported from `ClassifyFloat32`.

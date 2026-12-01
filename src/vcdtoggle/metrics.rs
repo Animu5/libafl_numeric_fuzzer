@@ -38,7 +38,10 @@ impl ToggleMetrics {
     /// timescale ticks), falling back to the last counted-signal change.
     /// 0.0 if the trace carries no timing.
     pub fn simulated_seconds(&self) -> f64 {
-        simulated_seconds(self.last_timestamp.or(self.last_change_time), self.timescale)
+        simulated_seconds(
+            self.last_timestamp.or(self.last_change_time),
+            self.timescale,
+        )
     }
 
     /// Bit-level coverage — the fraction of bits (of counted bit-vector

@@ -249,10 +249,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("snippet_test_{}", rand_id()));
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("Makefile"), makefile).unwrap();
-        (
-            dir.clone(),
-            SnippetBuilder::new(dir, "/opt/riscv".into()),
-        )
+        (dir.clone(), SnippetBuilder::new(dir, "/opt/riscv".into()))
     }
 
     fn rand_id() -> u128 {
@@ -268,10 +265,7 @@ mod tests {
         let elf = b.build_from_source("_start:\n\tnop\n").unwrap();
         // The builder writes the source verbatim; the init.inc include is
         // prepended by the caller (the harness), not here.
-        assert_eq!(
-            std::fs::read_to_string(elf).unwrap(),
-            "_start:\n\tnop\n"
-        );
+        assert_eq!(std::fs::read_to_string(elf).unwrap(), "_start:\n\tnop\n");
         assert_eq!(b.last_assembly().unwrap(), "_start:\n\tnop\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -330,10 +324,7 @@ mod tests {
         let (dir, mut b) = env("all:\n\tfalse\n");
         std::fs::write(dir.join("snippet.elf"), b"old").unwrap();
         // The stale ELF is never returned because a failed make is an error.
-        assert!(matches!(
-            b.build_from_source("x"),
-            Err(BuildError::Make(_))
-        ));
+        assert!(matches!(b.build_from_source("x"), Err(BuildError::Make(_))));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

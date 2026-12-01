@@ -80,7 +80,12 @@ $enddefinitions $end
 0&
 ";
 
-fn base_args(root: &Path, template: &Path, workspace: &Path, solutions: &Path) -> Vec<std::ffi::OsString> {
+fn base_args(
+    root: &Path,
+    template: &Path,
+    workspace: &Path,
+    solutions: &Path,
+) -> Vec<std::ffi::OsString> {
     vec![
         "--backend".into(),
         "simulation".into(),
@@ -145,7 +150,10 @@ esac"#,
     let log = root.join("fuzzer.log");
     let mut child = Command::new(env!("CARGO_BIN_EXE_libafl_fuzzer"))
         .args(base_args(root, &template, &workspace, &solutions))
-        .env("LLMP_BROKER_PORT", format!("{}", 30000 + std::process::id() % 30000))
+        .env(
+            "LLMP_BROKER_PORT",
+            format!("{}", 30000 + std::process::id() % 30000),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null()) // forked children hold the pipe; use the log file instead
@@ -161,8 +169,7 @@ esac"#,
                 && s.contains("toggle_coverage=")
                 && s.contains("map_coverage=")
                 && s.contains("worker=worker-0001\n")
-        })
-            && workspace.join("worker-0000/build/snippet.elf").is_file()
+        }) && workspace.join("worker-0000/build/snippet.elf").is_file()
             && workspace.join("worker-0001/build/snippet.elf").is_file()
             && solutions.join("worker-0000/best.S").is_file()
             && solutions.join("worker-0001/best.S").is_file()
@@ -240,13 +247,18 @@ cp "{}/trace.vcd" "$2"
     let solutions = root.join("solutions");
     let mut child = Command::new(env!("CARGO_BIN_EXE_libafl_fuzzer"))
         .args([
-            "--backend", "simulation", "--workers", "2",
+            "--backend",
+            "simulation",
+            "--workers",
+            "2",
             "--assembly-environment",
         ])
         .arg(root.join("build-0"))
         .args([
-            "--grammar-seeds", "4",
-            "--riscv-toolpath", "/opt/riscv",
+            "--grammar-seeds",
+            "4",
+            "--riscv-toolpath",
+            "/opt/riscv",
             "--solutions-path",
         ])
         .arg(&solutions)
@@ -262,11 +274,19 @@ cp "{}/trace.vcd" "$2"
         .arg(root.join("sim-1"))
         .arg("--simulator-path")
         .arg(&sim)
-        .args(["--target-scope", "TOP.dut", "--simulator-arg={elf}", "--simulator-arg={vcd}"])
+        .args([
+            "--target-scope",
+            "TOP.dut",
+            "--simulator-arg={elf}",
+            "--simulator-arg={vcd}",
+        ])
         .arg(format!("--simulator-arg={}", root.display()))
         .arg("--monitor")
         .arg("none")
-        .env("LLMP_BROKER_PORT", format!("{}", 30001 + std::process::id() % 30000))
+        .env(
+            "LLMP_BROKER_PORT",
+            format!("{}", 30001 + std::process::id() % 30000),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
