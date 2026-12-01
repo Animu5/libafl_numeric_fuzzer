@@ -44,8 +44,8 @@ pub struct HardwareBackend<T = OpenOcd> {
     target: T,
     measurement: Box<dyn Measurement>,
     settle: Duration,
-    failures: u32,
-    target_failures: u32,
+    failures: crate::evaluation::FailureCounter,
+    target_failures: crate::evaluation::FailureCounter,
 }
 
 impl<T> HardwareBackend<T> {
@@ -56,19 +56,17 @@ impl<T> HardwareBackend<T> {
             target,
             measurement,
             settle,
-            failures: 0,
-            target_failures: 0,
+            failures: crate::evaluation::FailureCounter::new(MAX_MEASUREMENT_FAILURES),
+            target_failures: crate::evaluation::FailureCounter::new(MAX_TARGET_FAILURES),
         }
     }
 }
 
 impl<T: Target> HardwareBackend<T> {
     fn target_failed(&mut self, what: &str, err: io::Error) -> EvaluationError {
-        self.target_failures += 1;
-        if self.target_failures >= MAX_TARGET_FAILURES {
+        if let Some(count) = self.target_failures.record() {
             return EvaluationError::Fatal(format!(
-                "{} consecutive target failures, last: {what}: {err}",
-                self.target_failures
+                "{count} consecutive target failures, last: {what}: {err}"
             ));
         }
         match self.target.reset_halt() {
@@ -98,16 +96,14 @@ impl<T: Target> EvaluationBackend for HardwareBackend<T> {
             .and_then(Evaluation::power_delta);
         match result {
             Ok(evaluation) => {
-                self.failures = 0;
-                self.target_failures = 0;
+                self.failures.reset();
+                self.target_failures.reset();
                 Ok(evaluation)
             }
             Err(e) => {
-                self.failures += 1;
-                if self.failures >= MAX_MEASUREMENT_FAILURES {
+                if let Some(count) = self.failures.record() {
                     Err(EvaluationError::Fatal(format!(
-                        "{} consecutive measurement failures, last: {e}",
-                        self.failures,
+                        "{count} consecutive measurement failures, last: {e}"
                     )))
                 } else {
                     Err(e)
