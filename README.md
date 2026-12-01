@@ -33,9 +33,12 @@ For the default hardware backend it then:
 
 The simulation backend instead runs the ELF in the supplied simulator and
 analyzes its VCD in-process: an input is interesting when its trace map covers
-a signal (or toggle count) never seen before; the toggle activity per simulated
-second is the secondary metric used for best tracking. See
-`fuzzer.simulation.example.toml` and `RUNNING.md` for configuration.
+a signal (or toggle count) never seen before or its bit-level toggle coverage
+sets a new record; the score is the toggle activity
+per simulated cycle (rising clock edges) times `target_clock_hz`, i.e. the
+expected changes per wall-clock second on the real chip, used for best
+tracking. See `fuzzer.simulation.example.toml` and `RUNNING.md` for
+configuration.
 Parallel simulation workers run on a single node via LibAFL's `Launcher` with LLMP
 shared-memory IPC: workers are forked and pinned to cores, exchange interesting
 inputs instantly over shared memory, and are restarted automatically on crash.
@@ -44,7 +47,7 @@ its own corpus alongside a shared global best; see `RUNNING.md`.
 
 Inputs rejected by the ISA gate or that cannot be built are logged (debug level) and skipped, with the rejection count in the log. If loading or resuming a program fails (e.g. it crashed the target), the target is reset with `reset halt` and the input is skipped. The run aborts if that reset fails (e.g. OpenOCD died), after 10 consecutive target failures, or after 5 consecutive measurement failures.
 
-The corpus starts with `--grammar-seeds` (default 64) inputs generated from the grammar, which are then mutated with Nautilus's random and recursion mutators (subtree replacement and re-expansion of nonterminals). Interesting inputs are saved to the solutions directory: on hardware an input is interesting when it sets a new best power delta (the delta is in the file name); in simulation an input is interesting when its trace map covers something new (the toggle activity is in the file name when it is also the best). Every saved input is accompanied by its assembly as `<name>.S`, and the assembly of the current best input is kept up to date as `best.S`, so the best snippet survives an interrupt (Ctrl-C).
+The corpus starts with `--grammar-seeds` (default 64) inputs generated from the grammar, which are then mutated with five grammar-aware stages: Nautilus's random and recursion mutators (subtree replacement and re-expansion of nonterminals), a body-targeted mutator, an occasional full regeneration, and the splice mutator (details in `RUNNING.md`). Interesting inputs are saved to the solutions directory: on hardware an input is interesting when it sets a new best power delta (the delta is in the file name); in simulation an input is interesting when its trace map covers something new or its bit-level toggle coverage sets a new record (the toggle activity is in the file name when it is also the best; a coverage record alone is named `coverage_<cov>`). Every saved input is accompanied by its assembly as `<name>.S`, and the assembly of the current best input is kept up to date as `best.S`, so the best snippet survives an interrupt (Ctrl-C).
 
 ## Project Files
 
@@ -67,10 +70,11 @@ The corpus starts with `--grammar-seeds` (default 64) inputs generated from the 
 
 ## Current Limitations
 
-The simulation score is toggle activity (changes per simulated second), not
-watts. The integrated analyzer may report zero activity when no counted signal
-changed or no usable change time exists, so zero alone does not establish that
-the intended signals were measured; the trace map tells apart "no signal
+The simulation score is the toggle activity per simulated cycle (rising clock
+edges in the VCD) times the target clock frequency, not watts; a trace whose
+clock never rises scores zero. The integrated analyzer may report zero activity
+when no counted signal changed, so zero alone does not establish that the
+intended signals were measured; the trace map tells apart "no signal
 toggled" from "the same signals toggled again".
 
 ## Attribution

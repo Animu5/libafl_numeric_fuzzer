@@ -75,11 +75,12 @@ Notable changes are summarized here. Earlier history is available in Git.
   inside the statement-list (`Start__g2`) subtree and regenerates it;
   `RegenerateMutator` replaces the whole input with a freshly generated
   tree on average every 16 mutations. The splice mutator is enabled with
-  `NautilusFeedback` + `NautilusChunksMetadata` in the state (chunk store
-  under `<solutions_path>/nautilus-chunks`, per worker in parallel mode),
-  so chunks of interesting inputs are recombined into new programs. The
-  collector is our own `ChunksFeedback` (`src/nautilus_mutators.rs`), not
-  libafl's `NautilusFeedback`: that one reloads the testcase from the corpus
+  our own `ChunksFeedback` (`src/nautilus_mutators.rs`) +
+  `NautilusChunksMetadata` in the state (chunk store under
+  `<solutions_path>/nautilus-chunks`, per worker in parallel mode),
+  so chunks of interesting inputs are recombined into new programs.
+  `ChunksFeedback` is used instead of libafl's `NautilusFeedback`: that one
+  reloads the testcase from the corpus
   in `append_metadata`, which fails with "The testcase is not associated with
   an id" when seeds are added via `add_input` (no corpus id yet) and killed
   the run after the first evaluation. Ours clones the input from the testcase

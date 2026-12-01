@@ -87,7 +87,7 @@ impl OpenOcd {
         Ok(String::from_utf8_lossy(&response).into_owned())
     }
 
-    /// Resets the target and halts it (`reset init`).
+    /// Resets the target and halts it (`reset halt`).
     pub fn reset_init(&mut self) -> io::Result<()> {
         self.send_command("reset halt")?;
         Ok(())
