@@ -230,12 +230,14 @@ fn simulator_timeout_is_reported_and_its_process_group_is_cleaned_up() {
     )
     .unwrap();
     // Simulator that leaks a background child and then hangs: the supervisor
-    // must time out and SIGKILL the whole process group.
+    // must time out and SIGKILL the whole process group. Every invocation
+    // appends its child's pid, so the first (timed-out) invocation's child can
+    // be identified even if later invocations overwrite a single pid file.
     let sim_work = path.join("simwork");
     fs::create_dir(&sim_work).unwrap();
     script(
         &path.join("simulator"),
-        "sleep 60 & echo $! > child.pid; wait",
+        "sleep 60 & echo $! >> child.pids; wait",
     );
     let solutions = path.join("solutions");
     let log = path.join("fuzzer.log");
@@ -278,17 +280,21 @@ fn simulator_timeout_is_reported_and_its_process_group_is_cleaned_up() {
         .spawn()
         .unwrap();
     // Wait until a real timeout was reported through the production supervisor
-    // path (not just a bounded test duration).
+    // path (not just a bounded test duration). When first observed, capture the
+    // first invocation's child pid before any later invocation can overwrite it.
     let start = Instant::now();
-    let mut timed_out_reported = false;
+    let mut first_pid: Option<i32> = None;
     while start.elapsed() < Duration::from_secs(30) {
-        if child.try_wait().unwrap().is_some() {
-            break;
-        }
-        timed_out_reported = fs::read_to_string(&log)
+        let observed = fs::read_to_string(&log)
             .map(|l| l.contains("Simulator timed out") && l.contains("timed_out=true"))
             .unwrap_or(false);
-        if timed_out_reported {
+        if observed && first_pid.is_none() {
+            first_pid = fs::read_to_string(sim_work.join("child.pids"))
+                .ok()
+                .and_then(|s| s.lines().next().map(str::trim).map(str::to_owned))
+                .and_then(|s| s.parse().ok());
+        }
+        if observed || child.try_wait().unwrap().is_some() {
             break;
         }
         thread::sleep(Duration::from_millis(50));
@@ -297,19 +303,18 @@ fn simulator_timeout_is_reported_and_its_process_group_is_cleaned_up() {
         child.kill().unwrap();
     }
     let _ = child.wait();
+    // Decide from the FINAL log, read after the fuzzer exited: a concurrent
+    // suite run can delay log writes past the loop's last read.
     let log_text = fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        timed_out_reported,
+        log_text.contains("Simulator timed out") && log_text.contains("timed_out=true"),
         "no simulator timeout reported through the production path; log:\n{log_text}"
     );
-    // The simulator started (it wrote its child's pid) and the leaked child
-    // was cleaned up with the process group. Wait with a deadline: the
-    // supervisor's group kill may complete slightly after the timeout log.
-    let pid: i32 = fs::read_to_string(sim_work.join("child.pid"))
-        .expect("simulator never started its child")
-        .trim()
-        .parse()
-        .unwrap();
+    // The simulator started (it recorded its child's pid) and the leaked child
+    // of the first, timed-out invocation was cleaned up with the process group.
+    // Wait with a deadline: the supervisor's group kill may complete slightly
+    // after the timeout log.
+    let pid: i32 = first_pid.expect("simulator never started its child");
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut alive = true;
     while Instant::now() < deadline {

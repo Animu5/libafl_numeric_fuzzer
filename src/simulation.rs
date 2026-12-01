@@ -880,6 +880,33 @@ cp fixture.vcd "$vcd"
     }
 
     #[test]
+    fn measurement_failures_reach_their_threshold_despite_candidate_failures() {
+        let fixture = Fixture::new();
+        fixture.success_scripts();
+        let mut backend = SimulationBackend::new(fixture.config()).unwrap();
+        // Interleave measurement failures (simulator ok, no VCD) with candidate
+        // failures (nonzero exit); the measurement counter must still abort at
+        // its own threshold.
+        for _ in 0..(MAX_MEASUREMENT_FAILURES - 1) {
+            Fixture::script(&fixture.simulator, "exit 0");
+            assert!(matches!(
+                backend.evaluate(&fixture.elf),
+                Err(EvaluationError::Measurement(_))
+            ));
+            Fixture::script(&fixture.simulator, "exit 1");
+            assert!(matches!(
+                backend.evaluate(&fixture.elf),
+                Err(EvaluationError::Candidate(_))
+            ));
+        }
+        Fixture::script(&fixture.simulator, "exit 0");
+        assert!(matches!(
+            backend.evaluate(&fixture.elf),
+            Err(EvaluationError::Fatal(_))
+        ));
+    }
+
+    #[test]
     fn successful_run_resets_the_measurement_failure_counter() {
         let fixture = Fixture::new();
         fixture.success_scripts();
