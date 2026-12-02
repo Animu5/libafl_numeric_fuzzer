@@ -1,8 +1,10 @@
 //! Simulation backend: runs the supplied simulator on each built ELF inside a
 //! supervised child process (see [`crate::supervisor`]), then analyzes the produced
 //! VCD in-process with the integrated [`crate::vcdtoggle`] engine. The evaluation
-//! carries the trace map and bit-level toggle coverage (the two primary feedback
-//! criteria) plus the toggle-activity score.
+//! carries the trace map and the two coverage records — bit-level toggle coverage
+//! and map coverage (the primary feedback criteria: an input is interesting when it
+//! raises a trace-map entry or sets a new coverage record) — plus the toggle-activity
+//! score.
 //!
 //! This module also owns the per-run VCD directory lifecycle: creation under
 //! `vcd_dir` (or the simulator working directory), sweeping leftovers of dead

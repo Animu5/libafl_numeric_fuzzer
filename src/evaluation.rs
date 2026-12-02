@@ -76,8 +76,11 @@ impl Evaluation {
 
     /// A simulation evaluation from the in-process VCD analysis: `activity` (toggles
     /// per simulated cycle times the target clock frequency) is the score,
-    /// `coverage` the bit-level toggle coverage, and `map` the trace map (one of
-    /// the two primary feedback criteria on the simulation backend).
+    /// `coverage` the bit-level toggle coverage, and `map` the trace map. The
+    /// primary feedback criteria on the simulation backend are trace-map novelty
+    /// (a map entry above the history) plus the two coverage records: the bit-level
+    /// toggle coverage and the map coverage (the fraction of map entries that
+    /// toggled).
     pub fn toggle_metrics(
         activity: f64,
         coverage: f64,

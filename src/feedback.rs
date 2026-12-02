@@ -43,9 +43,10 @@ pub struct Shared {
 ///
 /// For the simulation backend a run is interesting if it raises any trace-map
 /// entry above the history (one saturating toggle count per traced signal) OR
-/// exceeds the best bit-level toggle coverage seen so far — the trace map and
-/// the coverage are the two primary metrics. The scalar score (toggle activity
-/// or power delta) is the secondary metric used for best tracking. Input
+/// exceeds the best bit-level toggle coverage or map coverage seen so far —
+/// trace-map novelty plus the two coverage records are the primary metrics.
+/// The scalar score (toggle activity or power delta) is the secondary metric
+/// used for best tracking. Input
 /// exchange between parallel workers is handled by the LLMP event manager; the
 /// feedback only persists the global best to `parallel-exchange/global-best.txt`
 /// in parallel mode. Assembly for new best inputs is saved next to the input
@@ -178,9 +179,9 @@ impl<EM, I, OT, S> Feedback<EM, I, OT, S> for NumericFeedback {
                     None => false,
                 };
 
-                // Second primary metric on the simulation backend: a new
-                // bit-level coverage record makes the run interesting even
-                // without new trace-map entries.
+                // Coverage record on the simulation backend: a new bit-level
+                // coverage record makes the run interesting even without new
+                // trace-map entries.
                 if let Some(coverage) = evaluation.toggle_coverage()
                     && coverage > self.best_coverage
                 {

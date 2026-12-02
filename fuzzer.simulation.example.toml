@@ -42,10 +42,12 @@ simulator_arg = [
     "{elf}",
 ]
 # The VCD is analyzed in-process by the integrated vcdtogglerate engine (no external
-# analyzer binary); each run yields a trace map and bit-level toggle coverage
-# (the two primary feedback criteria: an input is interesting when it raises a
-# map entry or sets a coverage record) plus toggle activity (the score:
-# toggles per simulated cycle times target_clock_hz, used for best tracking).
+# analyzer binary); each run yields a trace map and two coverage records: bit-level
+# toggle coverage and map coverage (the fraction of traced signals that toggled).
+# These are the primary feedback criteria: an input is interesting when it raises a
+# trace-map entry above the history or sets a new bit-coverage or map-coverage record.
+# The toggle activity (the score: toggles per simulated cycle times target_clock_hz)
+# is used for best tracking.
 target_scope = "TOP.path.to.target"
 # exclude_signal_file = "/path/to/excluded-signals.txt"
 # Target clock of the real chip in Hz; the per-cycle toggle activity from the VCD
