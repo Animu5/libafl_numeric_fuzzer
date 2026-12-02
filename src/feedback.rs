@@ -542,32 +542,25 @@ mod tests {
     fn map_coverage_record_is_saved_with_its_own_label() {
         let (mut f, shared, dir) = feedback();
         *shared.assembly.borrow_mut() = Some("nop".into());
-        // First run: novel map, bit-coverage record and map-coverage record (1/3).
+        // Establish the per-slot maxima in separate runs. The first run is
+        // trace-novel (slot 0: 0 -> 3) and also sets the bit-coverage record
+        // (0.5), the first map-coverage record (1/3) and the activity best.
         assert!(run_toggle(&mut f, 42.0, 0.5, &[3, 0, 0]).unwrap());
         assert!(f.last_map_coverage_best);
-        // Same bit coverage, second slot toggles: map coverage 2/3 = record, not
-        // the activity best.
+        // The second run raises only slot 1 (0 -> 1) and sets a map-coverage
+        // record (2/3); it is not the activity best.
         assert!(run_toggle(&mut f, 10.0, 0.5, &[3, 1, 0]).unwrap());
         assert!(f.last_map_coverage_best);
         assert!(!f.last_best);
-        // Equal map coverage is not a new record.
-        assert!(!run_toggle(&mut f, 10.0, 0.5, &[3, 1, 0]).unwrap());
-        assert!(!f.last_map_coverage_best);
-
-        let mut testcase = Testcase::new(BytesInput::new(vec![]));
-        <NumericFeedback as Feedback<(), BytesInput, (), ()>>::append_metadata(
-            &mut f,
-            &mut (),
-            &mut (),
-            &(),
-            &mut testcase,
-        )
-        .unwrap();
-        // The last run was not a record: import. Then a new map-coverage record
-        // is saved with the map_coverage label.
-        assert_eq!(testcase.filename().as_deref(), Some("import-0001"));
-        assert!(run_toggle(&mut f, 11.0, 0.5, &[3, 1, 1]).unwrap());
+        // Combined run: it repeats the established maxima on a shorter map, so
+        // no trace-map entry rises above the history, the bit coverage is
+        // unchanged and the activity is lower — yet the fraction of toggled
+        // signals reaches 2/2 = 1.0, a new map-coverage record. The run is
+        // interesting solely because of that record.
+        assert!(run_toggle(&mut f, 5.0, 0.5, &[3, 1]).unwrap());
         assert!(f.last_map_coverage_best);
+        assert!(!f.last_coverage_best);
+        assert!(!f.last_best);
         let mut testcase = Testcase::new(BytesInput::new(vec![]));
         <NumericFeedback as Feedback<(), BytesInput, (), ()>>::append_metadata(
             &mut f,
@@ -579,8 +572,15 @@ mod tests {
         .unwrap();
         assert_eq!(
             testcase.filename().as_deref(),
-            Some("0002_map_coverage_1.000000")
+            Some("0001_map_coverage_1.000000")
         );
+        // Equal map coverage is not a new record: the same map again is not
+        // interesting.
+        assert!(!run_toggle(&mut f, 4.0, 0.5, &[3, 1]).unwrap());
+        assert!(!f.last_map_coverage_best);
+        // A run that neither raises a slot maximum nor sets any coverage
+        // record is not interesting at all.
+        assert!(!run_toggle(&mut f, 4.0, 0.5, &[3, 0]).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
